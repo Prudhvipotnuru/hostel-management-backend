@@ -20,7 +20,6 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,6 +36,7 @@ public class ManagementController {
         this.rentRecordService = rentRecordService;
     }
 
+    //API for getting list of hostels of logged in owner
     @GetMapping("/hostels")
     public List<Map<String, Object>> listHostels(Authentication auth) {
         return jdbc.queryForList("""
@@ -47,6 +47,7 @@ public class ManagementController {
                 """, ownerId(auth));
     }
 
+    //API to create a new hostel
     @PostMapping("/hostels")
     @ResponseStatus(HttpStatus.CREATED)
     public Map<String, Object> createHostel(Authentication auth, @Valid @RequestBody CreateHostelRequest request) {
@@ -81,20 +82,39 @@ public class ManagementController {
                 WHERE hostel_id = ? AND payment_date >= ? AND payment_date < ?
                 """, BigDecimal.class, hostelId, monthStart, nextMonth);
         BigDecimal dues = jdbc.queryForObject("""
-                SELECT COALESCE(sum(rr.amount - COALESCE(a.paid, 0)), 0)
-                FROM rent_records rr
+                WITH charges AS (
+                    SELECT resident_id, hostel_id, sum(amount) AS total
+                    FROM rent_records WHERE due_date <= ? GROUP BY resident_id, hostel_id
+                ),
+                payments AS (
+                    SELECT resident_id, hostel_id, sum(amount) AS total
+                    FROM rent_payments WHERE payment_date <= ? GROUP BY resident_id, hostel_id
+                )
+                SELECT COALESCE(sum(GREATEST(COALESCE(c.total, 0) - COALESCE(p.total, 0), 0)), 0)
+                FROM charges c
+                LEFT JOIN payments p ON p.resident_id = c.resident_id AND p.hostel_id = c.hostel_id
+                WHERE c.hostel_id = ?
+                """, BigDecimal.class, today, today, hostelId);
+        BigDecimal rentCredit = jdbc.queryForObject("""
+                SELECT COALESCE(sum(GREATEST(COALESCE(p.total, 0) - COALESCE(c.total, 0), 0)), 0)
+                FROM residents r
                 LEFT JOIN (
-                    SELECT rent_record_id, sum(amount) AS paid
-                    FROM rent_payment_allocations GROUP BY rent_record_id
-                ) a ON a.rent_record_id = rr.id
-                WHERE rr.hostel_id = ? AND rr.due_date <= current_date
-                  AND rr.amount > COALESCE(a.paid, 0)
+                    SELECT resident_id, hostel_id, sum(amount) AS total
+                    FROM rent_records GROUP BY resident_id, hostel_id
+                ) c ON c.resident_id = r.id AND c.hostel_id = r.hostel_id
+                LEFT JOIN (
+                    SELECT resident_id, hostel_id, sum(amount) AS total
+                    FROM rent_payments GROUP BY resident_id, hostel_id
+                ) p ON p.resident_id = r.id AND p.hostel_id = r.hostel_id
+                WHERE r.hostel_id = ?
                 """, BigDecimal.class, hostelId);
-        return Map.of("totalResidents", residents, "occupiedBeds", occupied,
-                "availableBeds", availableBeds, "totalBeds", beds,
-                "occupancyPercent", beds == 0 ? 0 : Math.round(occupied * 100.0 / beds),
-                "rentCollectedThisMonth", collection, "rentDues", dues,
-                "currency", "INR", "periodStart", monthStart, "periodEnd", nextMonth);
+        return Map.ofEntries(
+                Map.entry("totalResidents", residents), Map.entry("occupiedBeds", occupied),
+                Map.entry("availableBeds", availableBeds), Map.entry("totalBeds", beds),
+                Map.entry("occupancyPercent", beds == 0 ? 0 : Math.round(occupied * 100.0 / beds)),
+                Map.entry("rentCollectedThisMonth", collection), Map.entry("rentDues", dues),
+                Map.entry("rentCredit", rentCredit), Map.entry("currency", "INR"),
+                Map.entry("periodStart", monthStart), Map.entry("periodEnd", nextMonth));
     }
 
     @GetMapping("/rooms")
@@ -380,17 +400,35 @@ public class ManagementController {
                                                   @RequestParam(defaultValue = "false") boolean outstandingOnly) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         var rows = jdbc.queryForList("""
-                SELECT rr.id, rr.resident_id AS "residentId", r.full_name AS "residentName",
-                       rr.period_start AS "periodStart", rr.period_end AS "periodEnd",
-                       rr.due_date AS "dueDate", rr.record_type AS "recordType", rr.amount,
-                       COALESCE(sum(a.amount), 0) AS "amountPaid",
-                       rr.amount - COALESCE(sum(a.amount), 0) AS outstanding
-                FROM rent_records rr JOIN residents r ON r.id = rr.resident_id
-                LEFT JOIN rent_payment_allocations a ON a.rent_record_id = rr.id
-                WHERE rr.hostel_id = ?
-                GROUP BY rr.id, r.full_name
-                HAVING NOT ? OR rr.amount > COALESCE(sum(a.amount), 0)
-                ORDER BY rr.due_date DESC, r.full_name
+                WITH payment_totals AS (
+                    SELECT resident_id, hostel_id, sum(amount) AS total_paid
+                    FROM rent_payments GROUP BY resident_id, hostel_id
+                ),
+                ordered_records AS (
+                    SELECT rr.id, rr.resident_id, rr.hostel_id, r.full_name AS resident_name,
+                           rr.period_start, rr.period_end, rr.due_date, rr.record_type, rr.amount,
+                           COALESCE(p.total_paid, 0) AS total_paid,
+                           COALESCE(sum(rr.amount) OVER (
+                               PARTITION BY rr.resident_id ORDER BY rr.due_date, rr.period_start, rr.created_at, rr.id
+                               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                           ), 0) AS prior_charges
+                    FROM rent_records rr
+                    JOIN residents r ON r.id = rr.resident_id
+                    LEFT JOIN payment_totals p ON p.resident_id = rr.resident_id AND p.hostel_id = rr.hostel_id
+                    WHERE rr.hostel_id = ?
+                ),
+                account_balances AS (
+                    SELECT *,
+                           LEAST(amount, GREATEST(total_paid - prior_charges, 0)) AS amount_paid
+                    FROM ordered_records
+                )
+                SELECT id, resident_id AS "residentId", resident_name AS "residentName",
+                       period_start AS "periodStart", period_end AS "periodEnd",
+                       due_date AS "dueDate", record_type AS "recordType", amount,
+                       amount_paid AS "amountPaid", amount - amount_paid AS outstanding
+                FROM account_balances
+                WHERE NOT ? OR amount > amount_paid
+                ORDER BY due_date DESC, resident_name
                 """, hostelId, outstandingOnly);
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
         rows.forEach(row -> {
@@ -405,6 +443,31 @@ public class ManagementController {
         return rows;
     }
 
+    @GetMapping("/rent-balances")
+    public List<Map<String, Object>> rentBalances(Authentication auth,
+                                                   @RequestHeader("X-Hostel-Id") String hostelHeader) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        return jdbc.queryForList("""
+                SELECT r.id AS "residentId", r.full_name AS "residentName", r.phone_number AS "phoneNumber",
+                       r.status,
+                       COALESCE(charges.total_charges, 0) AS "totalRent",
+                       COALESCE(payments.total_payments, 0) AS "totalPayments",
+                       GREATEST(COALESCE(charges.total_charges, 0) - COALESCE(payments.total_payments, 0), 0) AS "amountDue",
+                       GREATEST(COALESCE(payments.total_payments, 0) - COALESCE(charges.total_charges, 0), 0) AS "rentCredit"
+                FROM residents r
+                LEFT JOIN (
+                    SELECT resident_id, hostel_id, sum(amount) AS total_charges
+                    FROM rent_records GROUP BY resident_id, hostel_id
+                ) charges ON charges.resident_id = r.id AND charges.hostel_id = r.hostel_id
+                LEFT JOIN (
+                    SELECT resident_id, hostel_id, sum(amount) AS total_payments
+                    FROM rent_payments GROUP BY resident_id, hostel_id
+                ) payments ON payments.resident_id = r.id AND payments.hostel_id = r.hostel_id
+                WHERE r.hostel_id = ?
+                ORDER BY r.full_name
+                """, hostelId);
+    }
+
     @PostMapping("/payments")
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
@@ -412,33 +475,6 @@ public class ManagementController {
                                               @Valid @RequestBody PaymentRequest request) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         requireResident(hostelId, request.residentId(), false);
-        List<AllocationInput> allocations = request.allocations() == null ? List.of() : request.allocations();
-        BigDecimal totalAllocated = allocations.stream().map(AllocationInput::amount)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        if (totalAllocated.compareTo(request.amount()) > 0) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Allocations exceed the payment amount");
-        }
-        Set<UUID> uniqueRecords = new HashSet<>();
-        for (AllocationInput allocation : allocations) {
-            if (!uniqueRecords.add(allocation.rentRecordId())) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A rent record may appear once per payment");
-            }
-            List<Map<String, Object>> matchingRecords = jdbc.queryForList("""
-                    SELECT amount FROM rent_records
-                    WHERE id = ? AND resident_id = ? AND hostel_id = ? FOR UPDATE
-                    """, allocation.rentRecordId(), request.residentId(), hostelId);
-            if (matchingRecords.isEmpty()) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Rent record not found for this resident");
-            }
-            BigDecimal recordAmount = (BigDecimal) matchingRecords.getFirst().get("amount");
-            BigDecimal alreadyPaid = jdbc.queryForObject("""
-                    SELECT COALESCE(sum(amount), 0) FROM rent_payment_allocations WHERE rent_record_id = ?
-                    """, BigDecimal.class, allocation.rentRecordId());
-            if (alreadyPaid.add(allocation.amount()).compareTo(recordAmount) > 0) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Allocation exceeds rent record outstanding");
-            }
-        }
-
         UUID ownerId = ownerId(auth);
         UUID paymentId = jdbc.queryForObject("""
                 INSERT INTO rent_payments (hostel_id, resident_id, amount, payment_date, method,
@@ -446,71 +482,18 @@ public class ManagementController {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
                 """, UUID.class, hostelId, request.residentId(), request.amount(), request.paymentDate(),
                 request.method().trim().toUpperCase(), request.referenceNumber(), request.note(), ownerId);
-        for (AllocationInput allocation : allocations) {
-            jdbc.update("""
-                    INSERT INTO rent_payment_allocations (hostel_id, resident_id, payment_id, rent_record_id, amount)
-                    VALUES (?, ?, ?, ?, ?)
-                    """, hostelId, request.residentId(), paymentId, allocation.rentRecordId(), allocation.amount());
-        }
+        BigDecimal totalRent = jdbc.queryForObject(
+                "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
+                BigDecimal.class, request.residentId(), hostelId);
+        BigDecimal totalPayments = jdbc.queryForObject(
+                "SELECT COALESCE(sum(amount), 0) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?",
+                BigDecimal.class, request.residentId(), hostelId);
+        BigDecimal balance = totalRent.subtract(totalPayments);
         return Map.of("paymentId", paymentId, "residentId", request.residentId(),
-                "amount", request.amount(), "allocatedAmount", totalAllocated,
-                "rentCredit", request.amount().subtract(totalAllocated), "paymentDate", request.paymentDate());
+                "amount", request.amount(), "amountDue", balance.max(BigDecimal.ZERO),
+                "rentCredit", balance.negate().max(BigDecimal.ZERO), "paymentDate", request.paymentDate());
     }
 
-    @PostMapping("/payments/{paymentId}/allocations")
-    @Transactional
-    public Map<String, Object> allocateRentCredit(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
-                                                   @PathVariable UUID paymentId,
-                                                   @Valid @RequestBody CreditAllocationRequest request) {
-        UUID hostelId = ownedHostel(auth, hostelHeader);
-        List<Map<String, Object>> paymentRows = jdbc.queryForList("""
-                SELECT id, resident_id, amount FROM rent_payments
-                WHERE id = ? AND hostel_id = ? FOR UPDATE
-                """, paymentId, hostelId);
-        if (paymentRows.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Payment not found");
-        }
-        Map<String, Object> payment = paymentRows.getFirst();
-        UUID residentId = (UUID) payment.get("resident_id");
-        BigDecimal paymentAmount = (BigDecimal) payment.get("amount");
-        BigDecimal alreadyAllocated = jdbc.queryForObject(
-                "SELECT COALESCE(sum(amount), 0) FROM rent_payment_allocations WHERE payment_id = ?",
-                BigDecimal.class, paymentId);
-        BigDecimal availableCredit = paymentAmount.subtract(alreadyAllocated);
-        BigDecimal newAllocationTotal = request.allocations().stream().map(AllocationInput::amount)
-                .reduce(BigDecimal.ZERO, BigDecimal::add);
-        if (newAllocationTotal.compareTo(availableCredit) > 0) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Allocations exceed the available rent credit");
-        }
-        Set<UUID> uniqueRecords = new HashSet<>();
-        for (AllocationInput allocation : request.allocations()) {
-            if (!uniqueRecords.add(allocation.rentRecordId())) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A rent record may appear once per allocation request");
-            }
-            List<Map<String, Object>> rentRows = jdbc.queryForList("""
-                    SELECT amount FROM rent_records
-                    WHERE id = ? AND resident_id = ? AND hostel_id = ? FOR UPDATE
-                    """, allocation.rentRecordId(), residentId, hostelId);
-            if (rentRows.isEmpty()) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Rent record not found for this resident");
-            }
-            BigDecimal recordAmount = (BigDecimal) rentRows.getFirst().get("amount");
-            BigDecimal recordPaid = jdbc.queryForObject("""
-                    SELECT COALESCE(sum(amount), 0) FROM rent_payment_allocations WHERE rent_record_id = ?
-                    """, BigDecimal.class, allocation.rentRecordId());
-            if (recordPaid.add(allocation.amount()).compareTo(recordAmount) > 0) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "Allocation exceeds rent record outstanding");
-            }
-        }
-        for (AllocationInput allocation : request.allocations()) {
-            jdbc.update("""
-                    INSERT INTO rent_payment_allocations (hostel_id, resident_id, payment_id, rent_record_id, amount)
-                    VALUES (?, ?, ?, ?, ?)
-                    """, hostelId, residentId, paymentId, allocation.rentRecordId(), allocation.amount());
-        }
-        return Map.of("paymentId", paymentId, "allocatedAmount", alreadyAllocated.add(newAllocationTotal),
-                "rentCredit", availableCredit.subtract(newAllocationTotal));
-    }
     @GetMapping("/payments")
     public List<Map<String, Object>> payments(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
                                                @RequestParam(required = false) UUID residentId) {
@@ -518,16 +501,13 @@ public class ManagementController {
         if (residentId != null) requireResident(hostelId, residentId, false);
         return jdbc.queryForList("""
                 SELECT p.id, p.resident_id AS "residentId", r.full_name AS "residentName",
-                       p.amount, p.payment_date AS "paymentDate", p.method, p.reference_number AS "referenceNumber",
-                       COALESCE(sum(a.amount), 0) AS "allocatedAmount",
-                       p.amount - COALESCE(sum(a.amount), 0) AS "rentCredit"
+                       p.amount, p.payment_date AS "paymentDate", p.method,
+                       p.reference_number AS "referenceNumber", p.note
                 FROM rent_payments p JOIN residents r ON r.id = p.resident_id
-                LEFT JOIN rent_payment_allocations a ON a.payment_id = p.id
                 WHERE p.hostel_id = ? AND (?::uuid IS NULL OR p.resident_id = ?)
-                GROUP BY p.id, r.full_name ORDER BY p.payment_date DESC, p.created_at DESC
+                ORDER BY p.payment_date DESC, p.created_at DESC
                 """, hostelId, residentId, residentId);
     }
-
     @GetMapping("/residents/{residentId}/deposit-transactions")
     public Map<String, Object> deposits(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
                                          @PathVariable UUID residentId) {
@@ -631,14 +611,9 @@ public class ManagementController {
     }
     public record CheckoutRequest(@NotNull LocalDate checkedOutOn) {
     }
-    public record AllocationInput(@NotNull UUID rentRecordId,
-                                  @NotNull @DecimalMin(value = "0.01") BigDecimal amount) {
-    }
     public record PaymentRequest(@NotNull UUID residentId, @NotNull @DecimalMin(value = "0.01") BigDecimal amount,
                                  @NotNull LocalDate paymentDate, @NotBlank String method,
-                                 String referenceNumber, String note, List<@Valid AllocationInput> allocations) {
-    }
-    public record CreditAllocationRequest(@NotNull List<@Valid AllocationInput> allocations) {
+                                 String referenceNumber, String note) {
     }
     public record DepositRequest(@NotBlank String transactionType, @NotNull @DecimalMin(value = "0.01") BigDecimal amount,
                                  @NotNull LocalDate transactionDate, String reason) {
