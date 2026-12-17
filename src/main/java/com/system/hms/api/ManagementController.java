@@ -155,6 +155,78 @@ public class ManagementController {
                 """, roomId);
     }
 
+    @PatchMapping("/rooms/{roomId}/beds")
+    @Transactional
+    public Map<String, Object> changeRoomBedCount(Authentication auth,
+            @RequestHeader("X-Hostel-Id") String hostelHeader, @PathVariable UUID roomId,
+            @Valid @RequestBody ChangeRoomBedsRequest request) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        jdbc.queryForObject("SELECT id FROM rooms WHERE id = ? AND hostel_id = ? FOR UPDATE",
+                UUID.class, roomId, hostelId);
+        Integer currentCount = jdbc.queryForObject(
+                "SELECT count(*) FROM beds WHERE room_id = ? AND status <> 'INACTIVE'", Integer.class, roomId);
+        Integer protectedCount = jdbc.queryForObject("""
+                SELECT count(*) FROM beds b
+                WHERE b.room_id = ? AND b.status <> 'INACTIVE'
+                  AND (b.status = 'MAINTENANCE' OR EXISTS (
+                      SELECT 1 FROM bed_allocations a WHERE a.bed_id = b.id AND a.ended_on IS NULL
+                  ))
+                """, Integer.class, roomId);
+        int current = currentCount == null ? 0 : currentCount;
+        int protectedBeds = protectedCount == null ? 0 : protectedCount;
+        int target = request.bedCount();
+        if (target < protectedBeds) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "The room has " + protectedBeds + " occupied or maintenance beds that cannot be removed");
+        }
+
+        if (target < current) {
+            jdbc.queryForList("SELECT id FROM beds WHERE room_id = ? AND status <> 'INACTIVE' FOR UPDATE", roomId);
+            List<Map<String, Object>> removable = jdbc.queryForList("""
+                    SELECT b.id FROM beds b
+                    WHERE b.room_id = ? AND b.status = 'AVAILABLE'
+                      AND NOT EXISTS (SELECT 1 FROM bed_allocations a WHERE a.bed_id = b.id AND a.ended_on IS NULL)
+                    ORDER BY substring(b.bed_label from '[0-9]+$')::int DESC NULLS LAST, b.bed_label DESC
+                    LIMIT ?
+                    """, roomId, current - target);
+            if (removable.size() != current - target) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Only available beds can be removed from a room");
+            }
+            for (Map<String, Object> bed : removable) {
+                jdbc.update("UPDATE beds SET status = 'INACTIVE' WHERE id = ?", bed.get("id"));
+            }
+        } else if (target > current) {
+            int needed = target - current;
+            List<Map<String, Object>> inactiveBeds = jdbc.queryForList("""
+                    SELECT id FROM beds WHERE room_id = ? AND status = 'INACTIVE'
+                    ORDER BY substring(bed_label from '[0-9]+$')::int, bed_label
+                    LIMIT ?
+                    """, roomId, needed);
+            for (Map<String, Object> bed : inactiveBeds) {
+                jdbc.update("UPDATE beds SET status = 'AVAILABLE' WHERE id = ?", bed.get("id"));
+            }
+            needed -= inactiveBeds.size();
+            Integer allBedRows = jdbc.queryForObject(
+                    "SELECT count(*) FROM beds WHERE room_id = ?", Integer.class, roomId);
+            int nextNumber = (allBedRows == null ? 0 : allBedRows) + 1;
+            while (needed-- > 0) {
+                jdbc.update("INSERT INTO beds (hostel_id, room_id, bed_label) VALUES (?, ?, ?)",
+                        hostelId, roomId, "Bed " + nextNumber++);
+            }
+        }
+        return jdbc.queryForMap("""
+                SELECT ro.id, ro.room_number AS "roomNumber", ro.floor_label AS "floorLabel",
+                       count(b.id) AS "bedCount",
+                       count(a.id) FILTER (WHERE a.id IS NOT NULL) AS "occupiedBeds",
+                       count(b.id) FILTER (WHERE b.status = 'AVAILABLE' AND a.id IS NULL) AS "availableBeds"
+                FROM rooms ro
+                LEFT JOIN beds b ON b.room_id = ro.id AND b.status <> 'INACTIVE'
+                LEFT JOIN bed_allocations a ON a.bed_id = b.id AND a.ended_on IS NULL
+                WHERE ro.id = ? GROUP BY ro.id
+                """, roomId);
+    }
+
     @GetMapping("/beds")
     public List<Map<String, Object>> listBeds(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
@@ -164,7 +236,7 @@ public class ManagementController {
                 FROM beds b JOIN rooms ro ON ro.id = b.room_id
                 LEFT JOIN bed_allocations a ON a.bed_id = b.id AND a.ended_on IS NULL
                 LEFT JOIN residents r ON r.id = a.resident_id
-                WHERE b.hostel_id = ? ORDER BY ro.room_number, b.bed_label
+                WHERE b.hostel_id = ? AND b.status <> 'INACTIVE' ORDER BY ro.room_number, b.bed_label
                 """, hostelId);
     }
 
@@ -235,6 +307,8 @@ public class ManagementController {
                 """, UUID.class, hostelId, residentId, monthlyRent, dailyRate, method, cycleDay, request.joinedOn());
 
         if (request.bedId() != null) {
+            jdbc.queryForList("SELECT id FROM beds WHERE id = ? AND hostel_id = ? FOR UPDATE",
+                    request.bedId(), hostelId);
             Integer available = jdbc.queryForObject("""
                     SELECT count(*) FROM beds b
                     WHERE b.id = ? AND b.hostel_id = ? AND b.status = 'AVAILABLE'
@@ -354,6 +428,8 @@ public class ManagementController {
                                           @PathVariable UUID residentId, @Valid @RequestBody AssignBedRequest request) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         requireResident(hostelId, residentId, true);
+        jdbc.queryForList("SELECT id FROM beds WHERE id = ? AND hostel_id = ? FOR UPDATE",
+                request.bedId(), hostelId);
         Integer available = jdbc.queryForObject("""
                 SELECT count(*) FROM beds b
                 WHERE b.id = ? AND b.hostel_id = ? AND b.status = 'AVAILABLE'
@@ -598,6 +674,8 @@ public class ManagementController {
     }
     public record CreateRoomRequest(@NotBlank String roomNumber, String floorLabel,
                                     @NotNull @Min(1) @Max(40) Integer bedCount) {
+    }
+    public record ChangeRoomBedsRequest(@NotNull @Min(1) @Max(40) Integer bedCount) {
     }
     public record CheckInRequest(@NotBlank String fullName, @NotBlank String phoneNumber,
                                  @Email String email, @NotNull LocalDate joinedOn, UUID bedId,
