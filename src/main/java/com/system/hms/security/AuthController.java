@@ -43,12 +43,14 @@ public class AuthController {
 
     @PostMapping("/login")
     public Map<String, Object> login(@Valid @RequestBody LoginRequest request, HttpServletResponse response) {
+    	//user details with given mail or phoneNumber are being fetched from the database
         var owners = jdbc.queryForList("""
                 SELECT id, full_name, email, phone_number, password_hash
                 FROM owners
                 WHERE (email IS NOT NULL AND lower(email) = lower(?))
                    OR (phone_number IS NOT NULL AND phone_number = ?)
                 """, request.identifier().trim(), request.identifier().replaceAll("[\\s()-]", ""));
+        //password supplied by the user is being verified with the actual password
         if (owners.size() != 1 || !passwordEncoder.matches(request.password(), (String) owners.getFirst().get("password_hash"))) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid login or password");
         }
