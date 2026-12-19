@@ -1,13 +1,10 @@
 package com.system.hms;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.test.context.SpringBootTest;
 
-@SpringBootTest
-class HmsApplicationTests {
+class HmsApplicationTests extends PostgresTestBase {
 
-	@Test
-	void contextLoads() {
-	}
-
+    @Test
+    void contextLoads() {
+    }
 }
