@@ -19,6 +19,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
+import org.springframework.dao.DuplicateKeyException;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -345,6 +346,135 @@ public class ManagementController {
                        joined_on AS "joinedOn"
                 FROM residents WHERE id = ?
                 """, residentId);
+    }
+
+    // ---- resident detail ----------------------------------------------------
+    @GetMapping("/residents/{residentId}")
+    public Map<String, Object> residentDetail(Authentication auth,
+                                              @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                              @PathVariable UUID residentId) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        requireResident(hostelId, residentId, false);
+
+        Map<String, Object> detail = new LinkedHashMap<>(jdbc.queryForMap("""
+                SELECT r.id, r.full_name AS "fullName", r.phone_number AS "phoneNumber", r.email,
+                       r.status, r.joined_on AS "joinedOn", r.checked_out_on AS "checkedOutOn",
+                       b.id AS "bedId", b.bed_label AS "bedLabel", ro.room_number AS "roomNumber",
+                       t.monthly_rent AS "monthlyRent", t.daily_rate AS "dailyRate",
+                       t.billing_method AS "billingMethod", t.cycle_day AS "cycleDay"
+                FROM residents r
+                LEFT JOIN bed_allocations a ON a.resident_id = r.id AND a.ended_on IS NULL
+                LEFT JOIN beds b ON b.id = a.bed_id
+                LEFT JOIN rooms ro ON ro.id = b.room_id
+                LEFT JOIN LATERAL (
+                    SELECT monthly_rent, daily_rate, billing_method, cycle_day
+                    FROM resident_rent_terms tt
+                    WHERE tt.resident_id = r.id AND tt.effective_to IS NULL
+                    ORDER BY tt.effective_from DESC LIMIT 1
+                ) t ON true
+                WHERE r.id = ? AND r.hostel_id = ?
+                """, residentId, hostelId));
+
+        // totals, oldest-first allocation, and the earliest unpaid due date
+        Map<String, Object> money = jdbc.queryForMap("""
+                WITH rec AS (
+                    SELECT rr.id, rr.due_date, rr.amount,
+                           COALESCE((SELECT sum(p.amount) FROM rent_payments p
+                                     WHERE p.resident_id = rr.resident_id AND p.hostel_id = rr.hostel_id), 0) AS total_paid,
+                           COALESCE(sum(rr.amount) OVER (
+                               ORDER BY rr.due_date, rr.period_start, rr.created_at, rr.id
+                               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS prior
+                    FROM rent_records rr
+                    WHERE rr.resident_id = ? AND rr.hostel_id = ?
+                ), calc AS (
+                    SELECT due_date, amount, LEAST(amount, GREATEST(total_paid - prior, 0)) AS paid
+                    FROM rec
+                )
+                SELECT COALESCE(sum(amount), 0) AS "totalRent",
+                       COALESCE(sum(paid), 0) AS "totalPaid",
+                       COALESCE(min(due_date) FILTER (WHERE amount > paid), NULL) AS "nextDueDate",
+                       COALESCE(sum(amount - paid) FILTER (WHERE amount > paid), 0) AS "amountDue"
+                FROM calc
+                """, residentId, hostelId);
+
+        BigDecimal totalRent = new BigDecimal(money.get("totalRent").toString());
+        BigDecimal totalPaid = new BigDecimal(money.get("totalPaid").toString());
+        BigDecimal amountDue = new BigDecimal(money.get("amountDue").toString());
+        BigDecimal credit = totalPaid.subtract(totalRent).max(BigDecimal.ZERO);
+
+        BigDecimal deposit = jdbc.queryForObject("""
+                SELECT COALESCE(sum(CASE transaction_type
+                         WHEN 'COLLECTION' THEN amount
+                         WHEN 'DEDUCTION' THEN -amount
+                         WHEN 'REFUND' THEN -amount ELSE 0 END), 0)
+                FROM security_deposit_transactions
+                WHERE resident_id = ? AND hostel_id = ?
+                """, BigDecimal.class, residentId, hostelId);
+
+        Integer paymentCount = jdbc.queryForObject(
+                "SELECT count(*) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?",
+                Integer.class, residentId, hostelId);
+        Integer recordCount = jdbc.queryForObject(
+                "SELECT count(*) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
+                Integer.class, residentId, hostelId);
+
+        LocalDate joined = toLocalDate(detail.get("joinedOn"));
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        Long stayDays = joined == null ? null : ChronoUnit.DAYS.between(joined, today);
+
+        detail.put("totalRent", totalRent);
+        detail.put("totalPaid", totalPaid);
+        detail.put("amountDue", amountDue);
+        detail.put("rentCredit", credit);
+        detail.put("depositBalance", deposit == null ? BigDecimal.ZERO : deposit);
+        detail.put("nextDueDate", money.get("nextDueDate"));
+        detail.put("paymentCount", paymentCount);
+        detail.put("rentRecordCount", recordCount);
+        detail.put("stayDays", stayDays);
+        detail.put("stayMonths", stayDays == null ? null : stayDays / 30);
+        return detail;
+    }
+
+    @PatchMapping("/residents/{residentId}")
+    @Transactional
+    public Map<String, Object> updateResident(Authentication auth,
+                                              @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                              @PathVariable UUID residentId,
+                                              @Valid @RequestBody UpdateResidentRequest request) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        requireResident(hostelId, residentId, false);
+
+        if (request.fullName() != null && request.fullName().isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Full name cannot be blank");
+        }
+        String phone = request.phoneNumber() == null ? null
+                : request.phoneNumber().replaceAll("[\\s()-]", "");
+        if (phone != null && phone.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Phone number cannot be blank");
+        }
+        try {
+            return jdbc.queryForMap("""
+                    UPDATE residents SET
+                        full_name = COALESCE(?, full_name),
+                        phone_number = COALESCE(?, phone_number),
+                        email = COALESCE(?, email),
+                        updated_at = now()
+                    WHERE id = ? AND hostel_id = ?
+                    RETURNING id, full_name AS "fullName", phone_number AS "phoneNumber", email, status
+                    """, request.fullName() == null ? null : request.fullName().trim(),
+                    phone, request.email() == null ? null : request.email().trim(),
+                    residentId, hostelId);
+        } catch (org.springframework.dao.DuplicateKeyException duplicate) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "That phone number is already used by another resident");
+        }
+    }
+
+    private static LocalDate toLocalDate(Object value) {
+        if (value == null) return null;
+        if (value instanceof java.sql.Date sqlDate) return sqlDate.toLocalDate();
+        if (value instanceof LocalDate localDate) return localDate;
+        return LocalDate.parse(value.toString());
     }
 
     @PostMapping("/residents/{residentId}/rent-terms/preview")
@@ -733,6 +863,9 @@ public class ManagementController {
                                  @NotBlank String billingMethod, Integer cycleDay,
                                  @DecimalMin("0.00") BigDecimal monthlyRent,
                                  @DecimalMin("0.00") BigDecimal dailyRate) {
+    }
+    public record UpdateResidentRequest(String fullName, String phoneNumber,
+                                        @jakarta.validation.constraints.Email String email) {
     }
     public record ChangeRentTermsRequest(@NotBlank String billingMethod, Integer cycleDay, @NotNull @DecimalMin("0.00") BigDecimal monthlyRent, @NotNull @DecimalMin("0.00") BigDecimal dailyRate) {
     }
