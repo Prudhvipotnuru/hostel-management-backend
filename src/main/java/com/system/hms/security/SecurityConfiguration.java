@@ -16,6 +16,8 @@ import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 @Configuration
@@ -42,9 +44,30 @@ public class SecurityConfiguration {
 
     @Bean
     CorsConfigurationSource corsConfigurationSource(
-            @Value("${hms.frontend-origin:http://localhost:5173}") String frontendOrigin) {
+            @Value("${hms.frontend-origin:http://localhost:5173}") String frontendOrigin,
+            @Value("${hms.allow-lan-origins:true}") boolean allowLanOrigins) {
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOrigins(List.of(frontendOrigin));
+        // Accept a comma-separated list so one deployment can serve the owner's
+        // laptop (localhost) and phones on the same Wi-Fi at the same time.
+        List<String> origins = Arrays.stream(frontendOrigin.split(","))
+                .map(String::trim)
+                .filter(origin -> !origin.isEmpty())
+                .toList();
+        List<String> patterns = new ArrayList<>(origins);
+        if (allowLanOrigins) {
+            // Private-network addresses only; public hosts must be listed explicitly.
+            patterns.addAll(List.of(
+                    "http://192.168.*.*:*",
+                    "http://10.*.*.*:*",
+                    "http://172.16.*.*:*",
+                    "http://172.17.*.*:*",
+                    "http://172.18.*.*:*",
+                    "http://172.19.*.*:*",
+                    "http://172.2?.*.*:*",
+                    "http://172.30.*.*:*",
+                    "http://172.31.*.*:*"));
+        }
+        configuration.setAllowedOriginPatterns(patterns);
         configuration.setAllowedMethods(List.of("GET", "POST", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Hostel-Id", "X-Provisioning-Key"));
         configuration.setAllowCredentials(true);
