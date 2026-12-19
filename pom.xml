@@ -123,6 +123,22 @@
 			<artifactId>embedded-postgres</artifactId>
 			<version>2.1.0</version>
 			<scope>test</scope>
+			<!-- Only the platforms we build on. Without these exclusions the BOM
+			     downloads every platform's binaries (~92 MB) on first run. -->
+			<exclusions>
+				<exclusion>
+					<groupId>io.zonky.test.postgres</groupId>
+					<artifactId>embedded-postgres-binaries-darwin-amd64</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>io.zonky.test.postgres</groupId>
+					<artifactId>embedded-postgres-binaries-darwin-arm64v8</artifactId>
+				</exclusion>
+				<exclusion>
+					<groupId>io.zonky.test.postgres</groupId>
+					<artifactId>embedded-postgres-binaries-linux-amd64-alpine</artifactId>
+				</exclusion>
+			</exclusions>
 		</dependency>
 	</dependencies>
 
