@@ -27,7 +27,9 @@ class ResidentProfileTest extends ApiTestSupport {
     @DisplayName("profile returns contact, stay, money and history in one call")
     void detailHasEverySection() {
         Fixture f = setUp();
-        Map<String, Object> detail = get("/api/v1/residents/" + f.resident(), f.token(), f.hostel()).body;
+        Res response = get("/api/v1/residents/" + f.resident(), f.token(), f.hostel());
+        assertThat(response.status).as("GET /residents/%s -> %s", f.resident(), response).isEqualTo(200);
+        Map<String, Object> detail = response.body;
 
         assertThat(detail).containsKeys(
                 "fullName", "phoneNumber", "status", "joinedOn",
@@ -46,9 +48,11 @@ class ResidentProfileTest extends ApiTestSupport {
         var response = patch("/api/v1/residents/" + f.resident(),
                 Map.of("fullName", "Sita Devi Updated", "email", "sita@example.com"),
                 f.token(), f.hostel());
-        assertThat(response.status).isEqualTo(200);
+        assertThat(response.status).as("PATCH /residents/%s -> %s", f.resident(), response).isEqualTo(200);
 
-        Map<String, Object> detail = get("/api/v1/residents/" + f.resident(), f.token(), f.hostel()).body;
+        Res after = get("/api/v1/residents/" + f.resident(), f.token(), f.hostel());
+        assertThat(after.status).as("GET /residents/%s -> %s", f.resident(), after).isEqualTo(200);
+        Map<String, Object> detail = after.body;
         assertThat(detail.get("fullName")).isEqualTo("Sita Devi Updated");
         assertThat(detail.get("email")).isEqualTo("sita@example.com");
     }

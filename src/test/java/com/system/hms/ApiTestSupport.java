@@ -40,6 +40,12 @@ public abstract class ApiTestSupport extends PostgresTestBase {
 
         boolean is2xx() { return status >= 200 && status < 300; }
         boolean is4xx() { return status >= 400 && status < 500; }
+
+        /** Makes a failed assertion say what the server actually sent back. */
+        @Override
+        public String toString() {
+            return "HTTP " + status + " body=" + body;
+        }
     }
 
     @SuppressWarnings("unchecked")
