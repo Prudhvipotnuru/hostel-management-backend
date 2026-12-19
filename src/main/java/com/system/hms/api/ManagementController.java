@@ -102,14 +102,14 @@ public class ManagementController {
                 FROM residents r
                 LEFT JOIN (
                     SELECT resident_id, hostel_id, sum(amount) AS total
-                    FROM rent_records GROUP BY resident_id, hostel_id
+                    FROM rent_records WHERE hostel_id = ? GROUP BY resident_id, hostel_id
                 ) c ON c.resident_id = r.id AND c.hostel_id = r.hostel_id
                 LEFT JOIN (
                     SELECT resident_id, hostel_id, sum(amount) AS total
-                    FROM rent_payments GROUP BY resident_id, hostel_id
+                    FROM rent_payments WHERE hostel_id = ? GROUP BY resident_id, hostel_id
                 ) p ON p.resident_id = r.id AND p.hostel_id = r.hostel_id
                 WHERE r.hostel_id = ?
-                """, BigDecimal.class, hostelId);
+                """, BigDecimal.class, hostelId, hostelId, hostelId);
         return Map.ofEntries(
                 Map.entry("totalResidents", residents), Map.entry("occupiedBeds", occupied),
                 Map.entry("availableBeds", availableBeds), Map.entry("totalBeds", beds),
@@ -623,7 +623,7 @@ public class ManagementController {
         var rows = jdbc.queryForList("""
                 WITH payment_totals AS (
                     SELECT resident_id, hostel_id, sum(amount) AS total_paid
-                    FROM rent_payments GROUP BY resident_id, hostel_id
+                    FROM rent_payments WHERE hostel_id = ? GROUP BY resident_id, hostel_id
                 ),
                 ordered_records AS (
                     SELECT rr.id, rr.resident_id, rr.hostel_id, r.full_name AS resident_name,
@@ -650,7 +650,7 @@ public class ManagementController {
                 FROM account_balances
                 WHERE NOT ? OR amount > amount_paid
                 ORDER BY due_date DESC, resident_name
-                """, hostelId, outstandingOnly);
+                """, hostelId, hostelId, outstandingOnly);
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
         rows.forEach(row -> {
             Object dueValue = row.get("dueDate");
@@ -683,16 +683,16 @@ public class ManagementController {
                 FROM residents r
                 LEFT JOIN (
                     SELECT resident_id, hostel_id, sum(amount) AS total_charges
-                    FROM rent_records GROUP BY resident_id, hostel_id
+                    FROM rent_records WHERE hostel_id = ? GROUP BY resident_id, hostel_id
                 ) charges ON charges.resident_id = r.id AND charges.hostel_id = r.hostel_id
                 LEFT JOIN (
                     SELECT resident_id, hostel_id, sum(amount) AS total_payments
-                    FROM rent_payments GROUP BY resident_id, hostel_id
+                    FROM rent_payments WHERE hostel_id = ? GROUP BY resident_id, hostel_id
                 ) payments ON payments.resident_id = r.id AND payments.hostel_id = r.hostel_id
                 WHERE r.hostel_id = ?
                 ORDER BY r.full_name
                 LIMIT ? OFFSET ?
-                """, hostelId, limit, pageOffset(page, limit));
+                """, hostelId, hostelId, hostelId, limit, pageOffset(page, limit));
         return pageOf(rows, total == null ? 0 : total, page, limit);
     }
 
