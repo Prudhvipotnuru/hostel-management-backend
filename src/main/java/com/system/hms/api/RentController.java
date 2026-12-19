@@ -1,0 +1,254 @@
+package com.system.hms.api;
+
+import org.springframework.web.bind.annotation.*;
+import org.springframework.jdbc.core.JdbcTemplate;
+import com.system.hms.support.HostelAccess;
+
+import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import com.system.hms.api.dto.*;
+
+/** Rent records, balances, payments and rent terms. */
+@RestController
+@RequestMapping("/api/v1")
+public class RentController extends ApiSupport {
+    private final JdbcTemplate jdbc;
+
+    public RentController(JdbcTemplate jdbc, HostelAccess hostelAccess) {
+        super(hostelAccess);
+        this.jdbc = jdbc;
+    }
+
+    @PostMapping("/residents/{residentId}/rent-terms/preview")
+    public Map<String, Object> previewRentTerms(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                                  @PathVariable UUID residentId,
+                                                  @Valid @RequestBody ChangeRentTermsRequest request) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        requireResident(hostelId, residentId, true);
+        LocalDate joinedOn = jdbc.queryForObject(
+                "SELECT joined_on FROM residents WHERE id = ? AND hostel_id = ?", LocalDate.class, residentId, hostelId);
+        LocalDate effectiveFrom = jdbc.queryForObject(
+                "SELECT max(period_end) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
+                LocalDate.class, residentId, hostelId);
+        if (effectiveFrom == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Resident needs an initial rent record before terms can change");
+        }
+        String method = request.billingMethod().trim().toUpperCase();
+        int cycleDay = switch (method) {
+            case "JOINING_DATE" -> joinedOn.getDayOfMonth();
+            case "FIRST_OF_MONTH" -> 1;
+            case "CUSTOM_DAY" -> {
+                if (request.cycleDay() == null || request.cycleDay() < 1 || request.cycleDay() > 31) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Custom billing requires a day from 1 to 31");
+                }
+                yield request.cycleDay();
+            }
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported billing method");
+        };
+        LocalDate boundary = cycleDate(YearMonth.from(effectiveFrom), cycleDay);
+        if (boundary.isBefore(effectiveFrom)) boundary = cycleDate(YearMonth.from(effectiveFrom).plusMonths(1), cycleDay);
+        long transitionDays = ChronoUnit.DAYS.between(effectiveFrom, boundary);
+        BigDecimal transitionAmount = request.dailyRate().multiply(BigDecimal.valueOf(transitionDays))
+                .setScale(2, java.math.RoundingMode.HALF_UP);
+        return Map.of("residentId", residentId, "effectiveFrom", effectiveFrom, "billingMethod", method,
+                "cycleDay", cycleDay, "monthlyRent", request.monthlyRent(), "dailyRate", request.dailyRate(),
+                "transitionEndsOn", boundary, "transitionDays", transitionDays, "transitionProration", transitionAmount);
+    }
+
+    @PatchMapping("/residents/{residentId}/rent-terms")
+    @Transactional
+    public Map<String, Object> changeRentTerms(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                                @PathVariable UUID residentId,
+                                                @Valid @RequestBody ChangeRentTermsRequest request) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        requireResident(hostelId, residentId, true);
+        LocalDate joinedOn = jdbc.queryForObject(
+                "SELECT joined_on FROM residents WHERE id = ? AND hostel_id = ?", LocalDate.class, residentId, hostelId);
+        LocalDate effectiveFrom = jdbc.queryForObject(
+                "SELECT max(period_end) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
+                LocalDate.class, residentId, hostelId);
+        if (effectiveFrom == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Resident needs an initial rent record before terms can change");
+        }
+        String method = request.billingMethod().trim().toUpperCase();
+        int cycleDay = switch (method) {
+            case "JOINING_DATE" -> joinedOn.getDayOfMonth();
+            case "FIRST_OF_MONTH" -> 1;
+            case "CUSTOM_DAY" -> {
+                if (request.cycleDay() == null || request.cycleDay() < 1 || request.cycleDay() > 31) {
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Custom billing requires a day from 1 to 31");
+                }
+                yield request.cycleDay();
+            }
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported billing method");
+        };
+        Integer ended = jdbc.update("""
+                UPDATE resident_rent_terms SET effective_to = ?
+                WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
+                """, effectiveFrom, residentId, hostelId);
+        if (ended != 1) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Could not find the current rent terms");
+        }
+        UUID termsId = jdbc.queryForObject("""
+                INSERT INTO resident_rent_terms
+                  (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from)
+                VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
+                """, UUID.class, hostelId, residentId, request.monthlyRent(), request.dailyRate(),
+                method, cycleDay, effectiveFrom);
+        LocalDate boundary = cycleDate(YearMonth.from(effectiveFrom), cycleDay);
+        if (boundary.isBefore(effectiveFrom)) boundary = cycleDate(YearMonth.from(effectiveFrom).plusMonths(1), cycleDay);
+        long transitionDays = ChronoUnit.DAYS.between(effectiveFrom, boundary);
+        BigDecimal transitionAmount = request.dailyRate().multiply(BigDecimal.valueOf(transitionDays))
+                .setScale(2, java.math.RoundingMode.HALF_UP);
+        return Map.of("rentTermsId", termsId, "residentId", residentId, "effectiveFrom", effectiveFrom,
+                "billingMethod", method, "cycleDay", cycleDay, "monthlyRent", request.monthlyRent(),
+                "dailyRate", request.dailyRate(), "transitionEndsOn", boundary,
+                "transitionDays", transitionDays, "transitionProration", transitionAmount);
+    }
+
+    private LocalDate cycleDate(YearMonth month, int cycleDay) {
+        return month.atDay(Math.min(cycleDay, month.lengthOfMonth()));
+    }
+
+    @GetMapping("/rent-records")
+    public List<Map<String, Object>> rentRecords(Authentication auth,
+                                                  @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                                  @RequestParam(defaultValue = "false") boolean outstandingOnly) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        var rows = jdbc.queryForList("""
+                WITH payment_totals AS (
+                    SELECT resident_id, hostel_id, sum(amount) AS total_paid
+                    FROM rent_payments WHERE hostel_id = ? GROUP BY resident_id, hostel_id
+                ),
+                ordered_records AS (
+                    SELECT rr.id, rr.resident_id, rr.hostel_id, r.full_name AS resident_name,
+                           rr.period_start, rr.period_end, rr.due_date, rr.record_type, rr.amount,
+                           COALESCE(p.total_paid, 0) AS total_paid,
+                           COALESCE(sum(rr.amount) OVER (
+                               PARTITION BY rr.resident_id ORDER BY rr.due_date, rr.period_start, rr.created_at, rr.id
+                               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                           ), 0) AS prior_charges
+                    FROM rent_records rr
+                    JOIN residents r ON r.id = rr.resident_id
+                    LEFT JOIN payment_totals p ON p.resident_id = rr.resident_id AND p.hostel_id = rr.hostel_id
+                    WHERE rr.hostel_id = ?
+                ),
+                account_balances AS (
+                    SELECT *,
+                           LEAST(amount, GREATEST(total_paid - prior_charges, 0)) AS amount_paid
+                    FROM ordered_records
+                )
+                SELECT id, resident_id AS "residentId", resident_name AS "residentName",
+                       period_start AS "periodStart", period_end AS "periodEnd",
+                       due_date AS "dueDate", record_type AS "recordType", amount,
+                       amount_paid AS "amountPaid", amount - amount_paid AS outstanding
+                FROM account_balances
+                WHERE NOT ? OR amount > amount_paid
+                ORDER BY due_date DESC, resident_name
+                """, hostelId, hostelId, outstandingOnly);
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        rows.forEach(row -> {
+            Object dueValue = row.get("dueDate");
+            LocalDate dueDate = dueValue instanceof java.sql.Date sqlDate
+                    ? sqlDate.toLocalDate() : LocalDate.parse(dueValue.toString());
+            Object outstandingValue = row.get("outstanding");
+            boolean paid = outstandingValue instanceof BigDecimal amount && amount.signum() == 0;
+            row.put("status", paid ? "PAID"
+                    : dueDate.isBefore(today) ? "OVERDUE" : dueDate.equals(today) ? "DUE" : "UPCOMING");
+        });
+        return rows;
+    }
+
+    @GetMapping("/rent-balances")
+    public Map<String, Object> rentBalances(Authentication auth,
+                                            @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                            @RequestParam(defaultValue = "0") int page,
+                                            @RequestParam(defaultValue = "20") int size) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        int limit = clampSize(size);
+        Long total = jdbc.queryForObject(
+                "SELECT count(*) FROM residents WHERE hostel_id = ?", Long.class, hostelId);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT r.id AS "residentId", r.full_name AS "residentName", r.phone_number AS "phoneNumber",
+                       r.status,
+                       COALESCE(charges.total_charges, 0) AS "totalRent",
+                       COALESCE(payments.total_payments, 0) AS "totalPayments",
+                       GREATEST(COALESCE(charges.total_charges, 0) - COALESCE(payments.total_payments, 0), 0) AS "amountDue",
+                       GREATEST(COALESCE(payments.total_payments, 0) - COALESCE(charges.total_charges, 0), 0) AS "rentCredit"
+                FROM residents r
+                LEFT JOIN (
+                    SELECT resident_id, hostel_id, sum(amount) AS total_charges
+                    FROM rent_records WHERE hostel_id = ? GROUP BY resident_id, hostel_id
+                ) charges ON charges.resident_id = r.id AND charges.hostel_id = r.hostel_id
+                LEFT JOIN (
+                    SELECT resident_id, hostel_id, sum(amount) AS total_payments
+                    FROM rent_payments WHERE hostel_id = ? GROUP BY resident_id, hostel_id
+                ) payments ON payments.resident_id = r.id AND payments.hostel_id = r.hostel_id
+                WHERE r.hostel_id = ?
+                ORDER BY r.full_name
+                LIMIT ? OFFSET ?
+                """, hostelId, hostelId, hostelId, limit, pageOffset(page, limit));
+        return pageOf(rows, total == null ? 0 : total, page, limit);
+    }
+
+    @PostMapping("/payments")
+    @ResponseStatus(HttpStatus.CREATED)
+    @Transactional
+    public Map<String, Object> recordPayment(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                              @Valid @RequestBody PaymentRequest request) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        requireResident(hostelId, request.residentId(), false);
+        UUID ownerId = ownerId(auth);
+        UUID paymentId = jdbc.queryForObject("""
+                INSERT INTO rent_payments (hostel_id, resident_id, amount, payment_date, method,
+                                           reference_number, note, recorded_by_owner_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+                """, UUID.class, hostelId, request.residentId(), request.amount(), request.paymentDate(),
+                request.method().trim().toUpperCase(), request.referenceNumber(), request.note(), ownerId);
+        BigDecimal totalRent = jdbc.queryForObject(
+                "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
+                BigDecimal.class, request.residentId(), hostelId);
+        BigDecimal totalPayments = jdbc.queryForObject(
+                "SELECT COALESCE(sum(amount), 0) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?",
+                BigDecimal.class, request.residentId(), hostelId);
+        BigDecimal balance = totalRent.subtract(totalPayments);
+        return Map.of("paymentId", paymentId, "residentId", request.residentId(),
+                "amount", request.amount(), "amountDue", balance.max(BigDecimal.ZERO),
+                "rentCredit", balance.negate().max(BigDecimal.ZERO), "paymentDate", request.paymentDate());
+    }
+
+    @GetMapping("/payments")
+    public Map<String, Object> payments(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                        @RequestParam(required = false) UUID residentId,
+                                        @RequestParam(defaultValue = "0") int page,
+                                        @RequestParam(defaultValue = "20") int size) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        if (residentId != null) requireResident(hostelId, residentId, false);
+        int limit = clampSize(size);
+        Long total = jdbc.queryForObject("""
+                SELECT count(*) FROM rent_payments p
+                WHERE p.hostel_id = ? AND (?::uuid IS NULL OR p.resident_id = ?)
+                """, Long.class, hostelId, residentId, residentId);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT p.id, p.resident_id AS "residentId", r.full_name AS "residentName",
+                       p.amount, p.payment_date AS "paymentDate", p.method,
+                       p.reference_number AS "referenceNumber", p.note
+                FROM rent_payments p JOIN residents r ON r.id = p.resident_id
+                WHERE p.hostel_id = ? AND (?::uuid IS NULL OR p.resident_id = ?)
+                ORDER BY p.payment_date DESC, p.created_at DESC
+                LIMIT ? OFFSET ?
+                """, hostelId, residentId, residentId, limit, pageOffset(page, limit));
+        return pageOf(rows, total == null ? 0 : total, page, limit);
+    }
+}
