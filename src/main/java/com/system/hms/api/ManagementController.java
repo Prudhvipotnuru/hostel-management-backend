@@ -20,6 +20,7 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -118,9 +119,14 @@ public class ManagementController {
     }
 
     @GetMapping("/rooms")
-    public List<Map<String, Object>> listRooms(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader) {
+    public Map<String, Object> listRooms(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                         @RequestParam(defaultValue = "0") int page,
+                                         @RequestParam(defaultValue = "20") int size) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
-        return jdbc.queryForList("""
+        int limit = clampSize(size);
+        Long total = jdbc.queryForObject(
+                "SELECT count(*) FROM rooms WHERE hostel_id = ?", Long.class, hostelId);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT ro.id, ro.room_number AS "roomNumber", ro.floor_label AS "floorLabel",
                        count(b.id) AS "bedCount",
                        count(a.id) FILTER (WHERE a.id IS NOT NULL) AS "occupiedBeds",
@@ -130,7 +136,9 @@ public class ManagementController {
                 LEFT JOIN bed_allocations a ON a.bed_id = b.id AND a.ended_on IS NULL
                 WHERE ro.hostel_id = ?
                 GROUP BY ro.id ORDER BY ro.room_number
-                """, hostelId);
+                LIMIT ? OFFSET ?
+                """, hostelId, limit, pageOffset(page, limit));
+        return pageOf(rows, total == null ? 0 : total, page, limit);
     }
 
     @PostMapping("/rooms")
@@ -241,10 +249,15 @@ public class ManagementController {
     }
 
     @GetMapping("/residents")
-    public List<Map<String, Object>> listResidents(Authentication auth,
-                                                   @RequestHeader("X-Hostel-Id") String hostelHeader) {
+    public Map<String, Object> listResidents(Authentication auth,
+                                             @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                             @RequestParam(defaultValue = "0") int page,
+                                             @RequestParam(defaultValue = "20") int size) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
-        return jdbc.queryForList("""
+        int limit = clampSize(size);
+        Long total = jdbc.queryForObject(
+                "SELECT count(*) FROM residents WHERE hostel_id = ?", Long.class, hostelId);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT r.id, r.full_name AS "fullName", r.phone_number AS "phoneNumber",
                        r.email, r.status, r.joined_on AS "joinedOn",
                        b.bed_label AS "bedLabel", ro.room_number AS "roomNumber",
@@ -262,7 +275,9 @@ public class ManagementController {
                 ) t ON true
                 WHERE r.hostel_id = ?
                 ORDER BY r.status, r.full_name
-                """, hostelId);
+                LIMIT ? OFFSET ?
+                """, hostelId, limit, pageOffset(page, limit));
+        return pageOf(rows, total == null ? 0 : total, page, limit);
     }
 
     @PostMapping("/residents")
@@ -520,10 +535,15 @@ public class ManagementController {
     }
 
     @GetMapping("/rent-balances")
-    public List<Map<String, Object>> rentBalances(Authentication auth,
-                                                   @RequestHeader("X-Hostel-Id") String hostelHeader) {
+    public Map<String, Object> rentBalances(Authentication auth,
+                                            @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                            @RequestParam(defaultValue = "0") int page,
+                                            @RequestParam(defaultValue = "20") int size) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
-        return jdbc.queryForList("""
+        int limit = clampSize(size);
+        Long total = jdbc.queryForObject(
+                "SELECT count(*) FROM residents WHERE hostel_id = ?", Long.class, hostelId);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT r.id AS "residentId", r.full_name AS "residentName", r.phone_number AS "phoneNumber",
                        r.status,
                        COALESCE(charges.total_charges, 0) AS "totalRent",
@@ -541,7 +561,9 @@ public class ManagementController {
                 ) payments ON payments.resident_id = r.id AND payments.hostel_id = r.hostel_id
                 WHERE r.hostel_id = ?
                 ORDER BY r.full_name
-                """, hostelId);
+                LIMIT ? OFFSET ?
+                """, hostelId, limit, pageOffset(page, limit));
+        return pageOf(rows, total == null ? 0 : total, page, limit);
     }
 
     @PostMapping("/payments")
@@ -571,18 +593,27 @@ public class ManagementController {
     }
 
     @GetMapping("/payments")
-    public List<Map<String, Object>> payments(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
-                                               @RequestParam(required = false) UUID residentId) {
+    public Map<String, Object> payments(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                        @RequestParam(required = false) UUID residentId,
+                                        @RequestParam(defaultValue = "0") int page,
+                                        @RequestParam(defaultValue = "20") int size) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         if (residentId != null) requireResident(hostelId, residentId, false);
-        return jdbc.queryForList("""
+        int limit = clampSize(size);
+        Long total = jdbc.queryForObject("""
+                SELECT count(*) FROM rent_payments p
+                WHERE p.hostel_id = ? AND (?::uuid IS NULL OR p.resident_id = ?)
+                """, Long.class, hostelId, residentId, residentId);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT p.id, p.resident_id AS "residentId", r.full_name AS "residentName",
                        p.amount, p.payment_date AS "paymentDate", p.method,
                        p.reference_number AS "referenceNumber", p.note
                 FROM rent_payments p JOIN residents r ON r.id = p.resident_id
                 WHERE p.hostel_id = ? AND (?::uuid IS NULL OR p.resident_id = ?)
                 ORDER BY p.payment_date DESC, p.created_at DESC
-                """, hostelId, residentId, residentId);
+                LIMIT ? OFFSET ?
+                """, hostelId, residentId, residentId, limit, pageOffset(page, limit));
+        return pageOf(rows, total == null ? 0 : total, page, limit);
     }
     @GetMapping("/residents/{residentId}/deposit-transactions")
     public Map<String, Object> deposits(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
@@ -666,6 +697,26 @@ public class ManagementController {
         if (count == null || count == 0) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Resident not found");
         }
+    }
+
+    // ---- pagination helpers -------------------------------------------------
+    private static int clampSize(int size) {
+        return Math.min(Math.max(size, 1), 200);
+    }
+
+    private static int pageOffset(int page, int size) {
+        return Math.max(page, 0) * size;
+    }
+
+    private static Map<String, Object> pageOf(List<Map<String, Object>> content, long total, int page, int size) {
+        int totalPages = size > 0 ? (int) ((total + size - 1) / size) : 0;
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("content", content);
+        body.put("page", Math.max(page, 0));
+        body.put("size", size);
+        body.put("totalElements", total);
+        body.put("totalPages", totalPages);
+        return body;
     }
 
     public record CreateHostelRequest(@NotBlank String name, String address,
