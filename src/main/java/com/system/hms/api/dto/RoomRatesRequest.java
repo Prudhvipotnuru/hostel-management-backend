@@ -1,0 +1,13 @@
+package com.system.hms.api.dto;
+
+import jakarta.validation.constraints.DecimalMin;
+
+import java.math.BigDecimal;
+
+/**
+ * A room's own rent. Null clears it, which means the room falls back to the
+ * hostel default again.
+ */
+public record RoomRatesRequest(@DecimalMin("0.00") BigDecimal monthlyRent,
+                               @DecimalMin("0.00") BigDecimal dailyRate) {
+}

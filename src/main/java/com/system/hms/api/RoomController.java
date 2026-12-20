@@ -35,6 +35,7 @@ public class RoomController extends ApiSupport {
                 "SELECT count(*) FROM rooms WHERE hostel_id = ?", Long.class, hostelId);
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT ro.id, ro.room_number AS "roomNumber", ro.floor_label AS "floorLabel",
+                       ro.monthly_rent AS "monthlyRent", ro.daily_rate AS "dailyRate",
                        count(b.id) AS "bedCount",
                        count(a.id) FILTER (WHERE a.id IS NOT NULL) AS "occupiedBeds",
                        count(b.id) FILTER (WHERE b.status = 'AVAILABLE' AND a.id IS NULL) AS "availableBeds"
@@ -55,15 +56,17 @@ public class RoomController extends ApiSupport {
                                            @Valid @RequestBody CreateRoomRequest request) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         UUID roomId = jdbc.queryForObject("""
-                INSERT INTO rooms (hostel_id, room_number, floor_label)
-                VALUES (?, ?, ?) RETURNING id
-                """, UUID.class, hostelId, request.roomNumber().trim(), request.floorLabel());
+                INSERT INTO rooms (hostel_id, room_number, floor_label, monthly_rent, daily_rate)
+                VALUES (?, ?, ?, ?, ?) RETURNING id
+                """, UUID.class, hostelId, request.roomNumber().trim(), request.floorLabel(),
+                request.monthlyRent(), request.dailyRate());
         for (int number = 1; number <= request.bedCount(); number++) {
             jdbc.update("INSERT INTO beds (hostel_id, room_id, bed_label) VALUES (?, ?, ?)",
                     hostelId, roomId, "Bed " + number);
         }
         return jdbc.queryForMap("""
                 SELECT ro.id, ro.room_number AS "roomNumber", ro.floor_label AS "floorLabel",
+                       ro.monthly_rent AS "monthlyRent", ro.daily_rate AS "dailyRate",
                        count(b.id) AS "bedCount", 0 AS "occupiedBeds", count(b.id) AS "availableBeds"
                 FROM rooms ro JOIN beds b ON b.room_id = ro.id WHERE ro.id = ?
                 GROUP BY ro.id
@@ -153,5 +156,26 @@ public class RoomController extends ApiSupport {
                 LEFT JOIN residents r ON r.id = a.resident_id
                 WHERE b.hostel_id = ? AND b.status <> 'INACTIVE' ORDER BY ro.room_number, b.bed_label
                 """, hostelId);
+    }
+
+    // ---- room rates ---------------------------------------------------------
+
+    @PatchMapping("/rooms/{roomId}/rates")
+    @Transactional
+    public Map<String, Object> changeRoomRates(Authentication auth,
+                                               @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                               @PathVariable UUID roomId,
+                                               @Valid @RequestBody RoomRatesRequest request) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        List<Map<String, Object>> updated = jdbc.queryForList("""
+                UPDATE rooms SET monthly_rent = ?, daily_rate = ?, updated_at = now()
+                WHERE id = ? AND hostel_id = ?
+                RETURNING id, room_number AS "roomNumber", monthly_rent AS "monthlyRent",
+                          daily_rate AS "dailyRate"
+                """, request.monthlyRent(), request.dailyRate(), roomId, hostelId);
+        if (updated.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Room not found");
+        }
+        return updated.get(0);
     }
 }
