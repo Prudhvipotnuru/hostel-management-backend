@@ -306,4 +306,61 @@ public class ResidentController extends ApiSupport {
         return Map.of("residentId", residentId, "status", "CHECKED_OUT",
                 "checkedOutOn", request.checkedOutOn(), "rentDuesRemainPayable", true);
     }
+
+    // ---- room change --------------------------------------------------------
+
+    @PostMapping("/residents/{residentId}/room-changes")
+    @Transactional
+    public Map<String, Object> changeRoom(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                          @PathVariable UUID residentId,
+                                          @Valid @RequestBody ChangeRoomRequest request) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        requireResident(hostelId, residentId, true);
+
+        // lock the destination so two owners cannot claim the same bed at once
+        jdbc.queryForList("SELECT id FROM beds WHERE id = ? AND hostel_id = ? FOR UPDATE",
+                request.bedId(), hostelId);
+
+        Map<String, Object> current = jdbc.queryForList("""
+                SELECT bed_id AS "bedId" FROM bed_allocations
+                WHERE resident_id = ? AND hostel_id = ? AND ended_on IS NULL
+                """, residentId, hostelId).stream().findFirst().orElse(null);
+        if (current == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This resident has no bed to change");
+        }
+        if (request.bedId().equals(current.get("bedId"))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Resident is already in that bed");
+        }
+
+        Integer free = jdbc.queryForObject("""
+                SELECT count(*) FROM beds b
+                WHERE b.id = ? AND b.hostel_id = ? AND b.status = 'AVAILABLE'
+                  AND NOT EXISTS (SELECT 1 FROM bed_allocations a WHERE a.bed_id = b.id AND a.ended_on IS NULL)
+                """, Integer.class, request.bedId(), hostelId);
+        if (free == null || free == 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "That bed is unavailable");
+        }
+
+        // Close the old allocation and open the new one on the same day: the
+        // move date is when the resident stops occupying the first bed.
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        jdbc.update("""
+                UPDATE bed_allocations SET ended_on = ?
+                WHERE resident_id = ? AND hostel_id = ? AND ended_on IS NULL
+                """, today, residentId, hostelId);
+        jdbc.update("""
+                INSERT INTO bed_allocations (hostel_id, resident_id, bed_id, started_on)
+                VALUES (?, ?, ?, ?)
+                """, hostelId, residentId, request.bedId(), today);
+
+        return jdbc.queryForMap("""
+                SELECT a.started_on AS "startedOn", b.id AS "bedId", b.bed_label AS "bedLabel",
+                       ro.room_number AS "roomNumber"
+                FROM bed_allocations a
+                JOIN beds b ON b.id = a.bed_id
+                JOIN rooms ro ON ro.id = b.room_id
+                WHERE a.resident_id = ? AND a.hostel_id = ? AND a.ended_on IS NULL
+                """, residentId, hostelId);
+    }
 }

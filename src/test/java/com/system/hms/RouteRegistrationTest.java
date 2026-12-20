@@ -66,6 +66,7 @@ class RouteRegistrationTest extends PostgresTestBase {
                 "POST /api/v1/residents/{residentId}/checkouts",
                 "POST /api/v1/residents/{residentId}/deposit-transactions",
                 "POST /api/v1/residents/{residentId}/rent-terms/preview",
+                "POST /api/v1/residents/{residentId}/room-changes",
                 "POST /api/v1/rooms");
 
         Set<String> registered = routes();
