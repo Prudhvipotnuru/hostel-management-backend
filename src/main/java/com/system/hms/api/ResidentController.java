@@ -138,13 +138,13 @@ public class ResidentController extends ApiSupport {
     // ---- resident detail ----------------------------------------------------
 
     @GetMapping("/residents/{residentId}")
-    public Map<String, Object> residentDetail(Authentication auth,
-                                              @RequestHeader("X-Hostel-Id") String hostelHeader,
-                                              @PathVariable UUID residentId) {
+    public ResidentDetail residentDetail(Authentication auth,
+                                         @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                         @PathVariable UUID residentId) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         requireResident(hostelId, residentId, false);
 
-        Map<String, Object> detail = new LinkedHashMap<>(jdbc.queryForMap("""
+        ResidentDetail base = jdbc.queryForObject("""
                 SELECT r.id, r.full_name AS "fullName", r.phone_number AS "phoneNumber", r.email,
                        r.status, r.joined_on AS "joinedOn", r.checked_out_on AS "checkedOutOn",
                        b.id AS "bedId", b.bed_label AS "bedLabel", ro.room_number AS "roomNumber",
@@ -161,7 +161,23 @@ public class ResidentController extends ApiSupport {
                     ORDER BY tt.effective_from DESC LIMIT 1
                 ) t ON true
                 WHERE r.id = ? AND r.hostel_id = ?
-                """, residentId, hostelId));
+                """, (rs, rowNum) -> new ResidentDetail(
+                        rs.getObject("id", UUID.class),
+                        rs.getString("fullName"),
+                        rs.getString("phoneNumber"),
+                        rs.getString("email"),
+                        rs.getString("status"),
+                        rs.getObject("joinedOn", LocalDate.class),
+                        rs.getObject("checkedOutOn", LocalDate.class),
+                        rs.getObject("bedId", UUID.class),
+                        rs.getString("bedLabel"),
+                        rs.getString("roomNumber"),
+                        rs.getBigDecimal("monthlyRent"),
+                        rs.getBigDecimal("dailyRate"),
+                        rs.getString("billingMethod"),
+                        rs.getObject("cycleDay", Integer.class),
+                        null, null, null, null, null, null, 0, 0, null, null),
+                residentId, hostelId);
 
         // totals, oldest-first allocation, and the earliest unpaid due date
         Map<String, Object> money = jdbc.queryForMap("""
@@ -188,7 +204,6 @@ public class ResidentController extends ApiSupport {
         BigDecimal totalRent = new BigDecimal(money.get("totalRent").toString());
         BigDecimal totalPaid = new BigDecimal(money.get("totalPaid").toString());
         BigDecimal amountDue = new BigDecimal(money.get("amountDue").toString());
-        BigDecimal credit = totalPaid.subtract(totalRent).max(BigDecimal.ZERO);
 
         BigDecimal deposit = jdbc.queryForObject("""
                 SELECT COALESCE(sum(CASE transaction_type
@@ -206,21 +221,18 @@ public class ResidentController extends ApiSupport {
                 "SELECT count(*) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
                 Integer.class, residentId, hostelId);
 
-        LocalDate joined = Values.toLocalDate(detail.get("joinedOn"));
         LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
-        Long stayDays = joined == null ? null : ChronoUnit.DAYS.between(joined, today);
+        Long stayDays = base.joinedOn() == null ? null : ChronoUnit.DAYS.between(base.joinedOn(), today);
 
-        detail.put("totalRent", totalRent);
-        detail.put("totalPaid", totalPaid);
-        detail.put("amountDue", amountDue);
-        detail.put("rentCredit", credit);
-        detail.put("depositBalance", deposit == null ? BigDecimal.ZERO : deposit);
-        detail.put("nextDueDate", money.get("nextDueDate"));
-        detail.put("paymentCount", paymentCount);
-        detail.put("rentRecordCount", recordCount);
-        detail.put("stayDays", stayDays);
-        detail.put("stayMonths", stayDays == null ? null : stayDays / 30);
-        return detail;
+        return new ResidentDetail(
+                base.id(), base.fullName(), base.phoneNumber(), base.email(), base.status(),
+                base.joinedOn(), base.checkedOutOn(), base.bedId(), base.bedLabel(), base.roomNumber(),
+                base.monthlyRent(), base.dailyRate(), base.billingMethod(), base.cycleDay(),
+                totalRent, totalPaid, amountDue, totalPaid.subtract(totalRent).max(BigDecimal.ZERO),
+                deposit == null ? BigDecimal.ZERO : deposit,
+                Values.toLocalDate(money.get("nextDueDate")),
+                paymentCount == null ? 0 : paymentCount, recordCount == null ? 0 : recordCount,
+                stayDays, stayDays == null ? null : stayDays / 30);
     }
 
     @PatchMapping("/residents/{residentId}")
