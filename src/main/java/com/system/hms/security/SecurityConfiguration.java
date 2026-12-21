@@ -54,7 +54,7 @@ public class SecurityConfiguration {
     @Bean
     CorsConfigurationSource corsConfigurationSource(
             @Value("${hms.frontend-origin:http://localhost:5173}") String frontendOrigin,
-            @Value("${hms.allow-lan-origins:true}") boolean allowLanOrigins) {
+            @Value("${hms.allow-lan-origins:false}") boolean allowLanOrigins) {
         CorsConfiguration configuration = new CorsConfiguration();
         // Accept a comma-separated list so one deployment can serve the owner's
         // laptop (localhost) and phones on the same Wi-Fi at the same time.
@@ -64,7 +64,10 @@ public class SecurityConfiguration {
                 .toList();
         List<String> patterns = new ArrayList<>(origins);
         if (allowLanOrigins) {
-            // Private-network addresses only; public hosts must be listed explicitly.
+            // Opt-in only. Private-network origins exist so an owner can try the
+            // app from a phone on the same Wi-Fi during development; on a public
+            // deployment every accepted origin should be named in
+            // hms.frontend-origin.
             patterns.addAll(List.of(
                     "http://192.168.*.*:*",
                     "http://10.*.*.*:*",
