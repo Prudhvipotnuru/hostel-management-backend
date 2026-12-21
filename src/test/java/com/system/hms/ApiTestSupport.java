@@ -160,6 +160,24 @@ public abstract class ApiTestSupport extends PostgresTestBase {
                 .findFirst().orElseThrow();
     }
 
+
+    /** Fetches an endpoint that returns a JSON array rather than an object. */
+    @SuppressWarnings("unchecked")
+    protected List<Map<String, Object>> getList(String path, String token, UUID hostelId) {
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                    .header("Authorization", "Bearer " + token);
+            if (hostelId != null) builder.header("X-Hostel-Id", hostelId.toString());
+            HttpResponse<String> response = CLIENT.send(builder.GET().build(), HttpResponse.BodyHandlers.ofString());
+            if (response.statusCode() != 200) {
+                throw new IllegalStateException("GET " + path + " -> " + response.statusCode() + " " + response.body());
+            }
+            return JSON.readValue(response.body(), List.class);
+        } catch (Exception failure) {
+            throw new IllegalStateException("GET " + path + " failed", failure);
+        }
+    }
+
     protected static String uniquePhone(String prefix) {
         return prefix + String.format("%09d", Math.abs(System.nanoTime() % 1000000000L));
     }

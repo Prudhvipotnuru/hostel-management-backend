@@ -202,8 +202,14 @@ public class ResidentController extends ApiSupport {
                 """, residentId, hostelId);
 
         BigDecimal totalRent = new BigDecimal(money.get("totalRent").toString());
-        BigDecimal totalPaid = new BigDecimal(money.get("totalPaid").toString());
         BigDecimal amountDue = new BigDecimal(money.get("amountDue").toString());
+        // sum(paid) above is capped at each record's amount, so it can never
+        // exceed the rent and would report zero credit forever. The real total
+        // comes from the payments themselves.
+        BigDecimal totalPaid = jdbc.queryForObject(
+                "SELECT COALESCE(sum(amount), 0) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?",
+                BigDecimal.class, residentId, hostelId);
+        if (totalPaid == null) totalPaid = BigDecimal.ZERO;
 
         BigDecimal deposit = jdbc.queryForObject("""
                 SELECT COALESCE(sum(CASE transaction_type
