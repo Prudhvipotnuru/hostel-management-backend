@@ -25,5 +25,8 @@ RUN mvn -B -q package -DskipTests
 FROM eclipse-temurin:21-jre
 WORKDIR /app
 COPY --from=backend /app/target/hms-0.0.1-SNAPSHOT.jar app.jar
-# 512 MB free instances: leave headroom for metaspace and the JVM itself
-ENTRYPOINT ["java", "-Xmx320m", "-XX:MaxMetaspaceSize=128m", "-jar", "app.jar"]
+# 512 MB free instances: leave headroom for metaspace and the JVM itself.
+# Render injects PORT and expects the app to listen on it; Spring Boot defaults
+# to 8080, so bind explicitly. exec keeps SIGTERM reaching the JVM.
+ENV PORT=8080
+ENTRYPOINT ["sh", "-c", "exec java -Xmx320m -XX:MaxMetaspaceSize=128m -jar app.jar --server.port=${PORT:-8080}"]
