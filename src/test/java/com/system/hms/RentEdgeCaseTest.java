@@ -112,6 +112,31 @@ class RentEdgeCaseTest extends ApiTestSupport {
         assertThat(detail.get("nextDueDate")).as("a next due date is known").isNotNull();
     }
 
+
+    @ParameterizedTest(name = "date format on cycle day {0}")
+    @CsvSource({"1", "15", "31"})
+    @DisplayName("dates come back as plain dates, and every record carries a status")
+    void datesAndStatusAreConsistent(int cycleDay) {
+        Case c = residentJoinedOn("2026-01-31", cycleDay, 5000, 300);
+
+        // the raw JSON, not the parsed map: this is what a client receives
+        String raw = getRawBody("/api/v1/rent-records", c.token(), c.hostel());
+        assertThat(raw)
+                .as("dates must not be serialised as timestamps")
+                .doesNotContain("T00:00:00")
+                .containsPattern("\"periodStart\":\"\\d{4}-\\d{2}-\\d{2}\"")
+                .containsPattern("\"dueDate\":\"\\d{4}-\\d{2}-\\d{2}\"");
+
+        List<Map<String, Object>> rows = records(c);
+        assertThat(rows).isNotEmpty();
+        for (Map<String, Object> row : rows) {
+            assertThat(String.valueOf(row.get("status")))
+                    .as("status is one of the known values")
+                    .isIn("PAID", "OVERDUE", "DUE", "UPCOMING");
+            assertThat(row.get("residentName")).as("the resident is named on every record").isNotNull();
+        }
+    }
+
     @ParameterizedTest(name = "payments on cycle day {0}")
     @CsvSource({"1", "15", "28", "30", "31"})
     @DisplayName("partial payment, full payment and overpayment behave")

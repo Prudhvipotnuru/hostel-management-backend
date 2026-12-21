@@ -122,11 +122,12 @@ public class RentController extends ApiSupport {
     }
 
     @GetMapping("/rent-records")
-    public List<Map<String, Object>> rentRecords(Authentication auth,
+    public List<RentRecord> rentRecords(Authentication auth,
                                                   @RequestHeader("X-Hostel-Id") String hostelHeader,
                                                   @RequestParam(defaultValue = "false") boolean outstandingOnly) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
-        var rows = jdbc.queryForList("""
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        return jdbc.query("""
                 WITH payment_totals AS (
                     SELECT resident_id, hostel_id, sum(amount) AS total_paid
                     FROM rent_payments WHERE hostel_id = ? GROUP BY resident_id, hostel_id
@@ -156,18 +157,26 @@ public class RentController extends ApiSupport {
                 FROM account_balances
                 WHERE NOT ? OR amount > amount_paid
                 ORDER BY due_date DESC, resident_name
-                """, hostelId, hostelId, outstandingOnly);
-        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
-        rows.forEach(row -> {
-            Object dueValue = row.get("dueDate");
-            LocalDate dueDate = dueValue instanceof java.sql.Date sqlDate
-                    ? sqlDate.toLocalDate() : LocalDate.parse(dueValue.toString());
-            Object outstandingValue = row.get("outstanding");
-            boolean paid = outstandingValue instanceof BigDecimal amount && amount.signum() == 0;
-            row.put("status", paid ? "PAID"
-                    : dueDate.isBefore(today) ? "OVERDUE" : dueDate.equals(today) ? "DUE" : "UPCOMING");
-        });
-        return rows;
+                """, (rs, rowNum) -> {
+                    LocalDate dueDate = rs.getObject("dueDate", LocalDate.class);
+                    BigDecimal outstanding = rs.getBigDecimal("outstanding");
+                    String status = outstanding != null && outstanding.signum() == 0
+                            ? "PAID"
+                            : dueDate.isBefore(today) ? "OVERDUE"
+                            : dueDate.equals(today) ? "DUE" : "UPCOMING";
+                    return new RentRecord(
+                            rs.getObject("id", UUID.class),
+                            rs.getObject("residentId", UUID.class),
+                            rs.getString("residentName"),
+                            rs.getObject("periodStart", LocalDate.class),
+                            rs.getObject("periodEnd", LocalDate.class),
+                            dueDate,
+                            rs.getString("recordType"),
+                            rs.getBigDecimal("amount"),
+                            rs.getBigDecimal("amountPaid"),
+                            outstanding,
+                            status);
+                }, hostelId, hostelId, outstandingOnly);
     }
 
     @GetMapping("/rent-balances")

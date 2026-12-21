@@ -178,6 +178,19 @@ public abstract class ApiTestSupport extends PostgresTestBase {
         }
     }
 
+
+    /** The response body exactly as sent, for asserting wire format. */
+    protected String getRawBody(String path, String token, UUID hostelId) {
+        try {
+            HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                    .header("Authorization", "Bearer " + token);
+            if (hostelId != null) builder.header("X-Hostel-Id", hostelId.toString());
+            return CLIENT.send(builder.GET().build(), HttpResponse.BodyHandlers.ofString()).body();
+        } catch (Exception failure) {
+            throw new IllegalStateException("GET " + path + " failed", failure);
+        }
+    }
+
     protected static String uniquePhone(String prefix) {
         return prefix + String.format("%09d", Math.abs(System.nanoTime() % 1000000000L));
     }
