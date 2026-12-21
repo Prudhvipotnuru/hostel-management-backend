@@ -31,3 +31,6 @@ build/
 
 ### VS Code ###
 .vscode/
+
+# built frontend copied in for single-image deploys
+src/main/resources/static/

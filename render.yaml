@@ -1,0 +1,29 @@
+# Render blueprint: one Docker service that serves the SPA and the API from the
+# same origin, so the refresh cookie stays first-party and there is no CORS.
+services:
+  - type: web
+    name: hms
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /
+    autoDeploy: true
+    envVars:
+      - key: DB_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: HMS_JWT_SECRET
+        sync: false
+      - key: HMS_PROVISIONING_KEY
+        sync: false
+      - key: HMS_REFRESH_COOKIE_SECURE
+        value: "true"
+      - key: HMS_FRONTEND_ORIGIN
+        sync: false
+      # the SPA is built from this branch inside the image
+      - key: FRONTEND_REF
+        value: master
