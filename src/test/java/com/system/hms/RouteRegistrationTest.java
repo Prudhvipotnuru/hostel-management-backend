@@ -64,6 +64,7 @@ class RouteRegistrationTest extends PostgresTestBase {
                 "POST /api/v1/payments",
                 "POST /api/v1/residents",
                 "POST /api/v1/residents/{residentId}/bed-allocations",
+                "POST /api/v1/residents/{residentId}/opening-balance",
                 "POST /api/v1/residents/{residentId}/checkouts",
                 "POST /api/v1/residents/{residentId}/deposit-transactions",
                 "POST /api/v1/residents/{residentId}/rent-terms/preview",

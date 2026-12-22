@@ -13,5 +13,7 @@ public record CheckInRequest(@NotBlank String fullName, @NotBlank String phoneNu
                                  @Email String email, @NotNull LocalDate joinedOn, UUID bedId,
                                  @NotBlank String billingMethod, Integer cycleDay,
                                  @DecimalMin("0.00") BigDecimal monthlyRent,
-                                 @DecimalMin("0.00") BigDecimal dailyRate) {
+                                 @DecimalMin("0.00") BigDecimal dailyRate,
+                                 // when billing starts, if different from joinedOn (migration)
+                                 LocalDate billingStartOn) {
 }

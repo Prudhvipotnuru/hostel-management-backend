@@ -98,16 +98,24 @@ public class ResidentController extends ApiSupport {
             default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported billing method");
         };
 
+        LocalDate billingStart = request.billingStartOn() == null
+                ? request.joinedOn() : request.billingStartOn();
+        if (billingStart.isBefore(request.joinedOn())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Billing cannot start before the resident joined");
+        }
+
         String phone = request.phoneNumber().replaceAll("[\\s()-]", "");
         UUID residentId = jdbc.queryForObject("""
-                INSERT INTO residents (hostel_id, full_name, phone_number, email, joined_on)
-                VALUES (?, ?, ?, ?, ?) RETURNING id
-                """, UUID.class, hostelId, request.fullName().trim(), phone, request.email(), request.joinedOn());
+                INSERT INTO residents (hostel_id, full_name, phone_number, email, joined_on, billing_start_on)
+                VALUES (?, ?, ?, ?, ?, ?) RETURNING id
+                """, UUID.class, hostelId, request.fullName().trim(), phone, request.email(),
+                request.joinedOn(), billingStart);
         UUID termsId = jdbc.queryForObject("""
                 INSERT INTO resident_rent_terms
                   (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from)
                 VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
-                """, UUID.class, hostelId, residentId, monthlyRent, dailyRate, method, cycleDay, request.joinedOn());
+                """, UUID.class, hostelId, residentId, monthlyRent, dailyRate, method, cycleDay, billingStart);
 
         if (request.bedId() != null) {
             jdbc.queryForList("SELECT id FROM beds WHERE id = ? AND hostel_id = ? FOR UPDATE",
@@ -126,7 +134,7 @@ public class ResidentController extends ApiSupport {
                     """, hostelId, residentId, request.bedId(), request.joinedOn());
         }
 
-        rentRecordService.createInitialRecords(hostelId, residentId, termsId, request.joinedOn(),
+        rentRecordService.createInitialRecords(hostelId, residentId, termsId, billingStart,
                 method, cycleDay, monthlyRent, dailyRate);
         return jdbc.queryForMap("""
                 SELECT id, full_name AS "fullName", phone_number AS "phoneNumber", status,
@@ -274,6 +282,52 @@ public class ResidentController extends ApiSupport {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "That phone number is already used by another resident");
         }
+    }
+
+    /**
+     * Records what a resident already owed before they were entered here.
+     *
+     * <p>This is a normal charge in the ledger, not a column on the resident:
+     * every balance in the app is "sum of charges minus sum of payments", so a
+     * row feeds that formula and no other code needs a special case.
+     */
+    @PostMapping("/residents/{residentId}/opening-balance")
+    @ResponseStatus(HttpStatus.CREATED)
+    @Transactional
+    public Map<String, Object> setOpeningBalance(Authentication auth,
+                                                 @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                                 @PathVariable UUID residentId,
+                                                 @Valid @RequestBody OpeningBalanceRequest request) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        requireResident(hostelId, residentId, false);
+
+        UUID termsId = jdbc.query("""
+                SELECT id FROM resident_rent_terms
+                WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
+                ORDER BY effective_from DESC LIMIT 1
+                """, rs -> rs.next() ? rs.getObject("id", UUID.class) : null, residentId, hostelId);
+        if (termsId == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Set the resident's rent terms before adding an opening balance");
+        }
+
+        LocalDate asOf = request.asOf() == null ? LocalDate.now(ZoneId.of("Asia/Kolkata")) : request.asOf();
+        // one per resident: setting it again corrects the figure rather than stacking
+        jdbc.update("""
+                DELETE FROM rent_records
+                WHERE resident_id = ? AND hostel_id = ? AND record_type = 'OPENING_BALANCE'
+                """, residentId, hostelId);
+        UUID recordId = jdbc.queryForObject("""
+                INSERT INTO rent_records
+                  (hostel_id, resident_id, rent_terms_id, period_start, period_end, due_date,
+                   amount, record_type, calculation_details)
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'OPENING_BALANCE', ?::jsonb)
+                RETURNING id
+                """, UUID.class, hostelId, residentId, termsId, asOf, asOf, asOf,
+                request.amount(), "{\"source\":\"migration\"}");
+
+        return Map.of("id", recordId, "residentId", residentId,
+                "amount", request.amount(), "asOf", asOf);
     }
 
     @PostMapping("/residents/{residentId}/bed-allocations")
