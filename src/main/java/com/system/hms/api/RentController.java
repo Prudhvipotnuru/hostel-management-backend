@@ -194,7 +194,8 @@ public class RentController extends ApiSupport {
                        COALESCE(charges.total_charges, 0) AS "totalRent",
                        COALESCE(payments.total_payments, 0) AS "totalPayments",
                        GREATEST(COALESCE(charges.total_charges, 0) - COALESCE(payments.total_payments, 0), 0) AS "amountDue",
-                       GREATEST(COALESCE(payments.total_payments, 0) - COALESCE(charges.total_charges, 0), 0) AS "rentCredit"
+                       GREATEST(COALESCE(payments.total_payments, 0) - COALESCE(charges.total_charges, 0), 0) AS "rentCredit",
+                       nextdue.next_due_date AS "nextDueDate"
                 FROM residents r
                 LEFT JOIN (
                     SELECT resident_id, hostel_id, sum(amount) AS total_charges
@@ -204,6 +205,26 @@ public class RentController extends ApiSupport {
                     SELECT resident_id, hostel_id, sum(amount) AS total_payments
                     FROM rent_payments WHERE hostel_id = ? GROUP BY resident_id, hostel_id
                 ) payments ON payments.resident_id = r.id AND payments.hostel_id = r.hostel_id
+                -- the earliest record that is still unpaid, allocated oldest-first
+                -- like every other balance figure, so the date matches the amount
+                LEFT JOIN LATERAL (
+                    SELECT min(d.due_date) AS next_due_date
+                    FROM (
+                        SELECT rr.due_date, rr.amount,
+                               LEAST(rr.amount, GREATEST(
+                                   COALESCE(pay.total_paid, 0) - COALESCE(sum(rr.amount) OVER (
+                                       ORDER BY rr.due_date, rr.period_start, rr.created_at, rr.id
+                                       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0), 0)) AS paid
+                        FROM rent_records rr
+                        LEFT JOIN (
+                            SELECT resident_id, hostel_id, sum(amount) AS total_paid
+                            FROM rent_payments WHERE hostel_id = r.hostel_id
+                            GROUP BY resident_id, hostel_id
+                        ) pay ON pay.resident_id = rr.resident_id AND pay.hostel_id = rr.hostel_id
+                        WHERE rr.resident_id = r.id AND rr.hostel_id = r.hostel_id
+                    ) d
+                    WHERE d.amount > d.paid
+                ) nextdue ON true
                 WHERE r.hostel_id = ?
                 ORDER BY r.full_name
                 LIMIT ? OFFSET ?

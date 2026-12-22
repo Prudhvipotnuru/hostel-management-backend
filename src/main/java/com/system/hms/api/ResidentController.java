@@ -98,16 +98,24 @@ public class ResidentController extends ApiSupport {
             default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported billing method");
         };
 
+        LocalDate billingStart = request.billingStartOn() == null
+                ? request.joinedOn() : request.billingStartOn();
+        if (billingStart.isBefore(request.joinedOn())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Billing cannot start before the resident joined");
+        }
+
         String phone = request.phoneNumber().replaceAll("[\\s()-]", "");
         UUID residentId = jdbc.queryForObject("""
-                INSERT INTO residents (hostel_id, full_name, phone_number, email, joined_on)
-                VALUES (?, ?, ?, ?, ?) RETURNING id
-                """, UUID.class, hostelId, request.fullName().trim(), phone, request.email(), request.joinedOn());
+                INSERT INTO residents (hostel_id, full_name, phone_number, email, joined_on, billing_start_on)
+                VALUES (?, ?, ?, ?, ?, ?) RETURNING id
+                """, UUID.class, hostelId, request.fullName().trim(), phone, request.email(),
+                request.joinedOn(), billingStart);
         UUID termsId = jdbc.queryForObject("""
                 INSERT INTO resident_rent_terms
                   (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from)
                 VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
-                """, UUID.class, hostelId, residentId, monthlyRent, dailyRate, method, cycleDay, request.joinedOn());
+                """, UUID.class, hostelId, residentId, monthlyRent, dailyRate, method, cycleDay, billingStart);
 
         if (request.bedId() != null) {
             jdbc.queryForList("SELECT id FROM beds WHERE id = ? AND hostel_id = ? FOR UPDATE",
@@ -126,8 +134,8 @@ public class ResidentController extends ApiSupport {
                     """, hostelId, residentId, request.bedId(), request.joinedOn());
         }
 
-        rentRecordService.createInitialRecords(hostelId, residentId, termsId, request.joinedOn(),
-                method, cycleDay, monthlyRent, dailyRate);
+        rentRecordService.createInitialRecords(hostelId, residentId, termsId, billingStart,
+                method, cycleDay, monthlyRent, dailyRate, request.openingBalance());
         return jdbc.queryForMap("""
                 SELECT id, full_name AS "fullName", phone_number AS "phoneNumber", status,
                        joined_on AS "joinedOn"

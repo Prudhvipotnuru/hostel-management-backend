@@ -26,7 +26,14 @@ public class RentRecordService {
     @Transactional
     public void createInitialRecords(UUID hostelId, UUID residentId, UUID termsId, LocalDate joinedOn,
                                      String billingMethod, int cycleDay, BigDecimal monthlyRent,
-                                     BigDecimal dailyRate) {
+                                     BigDecimal dailyRate, BigDecimal openingBalance) {
+        // A resident who existed before the system did starts with what they
+        // already owed, dated at the cutover. It is a normal charge, so every
+        // balance in the app picks it up without a special case.
+        if (openingBalance != null && openingBalance.signum() > 0) {
+            insertRecord(hostelId, residentId, termsId, joinedOn, joinedOn, joinedOn, openingBalance,
+                    "OPENING_BALANCE", Map.of("source", "migration"));
+        }
         LocalDate upcomingCycle = cycleBoundaryOnOrAfter(joinedOn, cycleDay);
         LocalDate firstFullCycleStart;
         if (upcomingCycle.equals(joinedOn)) {
