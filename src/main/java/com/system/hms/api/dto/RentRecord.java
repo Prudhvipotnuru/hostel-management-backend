@@ -22,5 +22,7 @@ public record RentRecord(
         BigDecimal amount,
         BigDecimal amountPaid,
         BigDecimal outstanding,
-        String status) {
+        String status,
+        // when the row was written, so same-day events can be ordered by time
+        java.time.OffsetDateTime createdAt) {
 }
