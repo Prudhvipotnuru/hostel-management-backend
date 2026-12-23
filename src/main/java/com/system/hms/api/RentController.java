@@ -197,7 +197,8 @@ public class RentController extends ApiSupport {
                        COALESCE(payments.total_payments, 0) AS "totalPayments",
                        GREATEST(COALESCE(charges.total_charges, 0) - COALESCE(payments.total_payments, 0), 0) AS "amountDue",
                        GREATEST(COALESCE(payments.total_payments, 0) - COALESCE(charges.total_charges, 0), 0) AS "rentCredit",
-                       nextdue.next_due_date AS "nextDueDate"
+                       nextdue.next_due_date::text AS "nextDueDate",
+                       cycle.next_cycle_date::text AS "nextCycleDate"
                 FROM residents r
                 LEFT JOIN (
                     SELECT resident_id, hostel_id, sum(amount) AS total_charges
@@ -227,6 +228,14 @@ public class RentController extends ApiSupport {
                     ) d
                     WHERE d.amount > d.paid
                 ) nextdue ON true
+                -- when the next charge lands, which is what the owner chases before
+                -- it is raised; an unpaid charge is always already past its due date
+                LEFT JOIN LATERAL (
+                    SELECT max(rr.period_end) AS next_cycle_date
+                    FROM rent_records rr
+                    WHERE rr.resident_id = r.id AND rr.hostel_id = r.hostel_id
+                      AND rr.record_type <> 'OPENING_BALANCE'
+                ) cycle ON true
                 WHERE r.hostel_id = ?
                 ORDER BY r.full_name
                 LIMIT ? OFFSET ?
