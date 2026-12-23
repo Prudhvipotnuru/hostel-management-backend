@@ -14,6 +14,7 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -312,7 +313,11 @@ public class RentController extends ApiSupport {
             case "due" -> all.stream().filter(this::owes).toList();
             case "credit" -> all.stream().filter(this::hasCredit).toList();
             case "clear" -> all.stream().filter(b -> !owes(b) && !hasCredit(b)).toList();
-            case "soon" -> all.stream().filter(b -> isDueSoon(b, today)).toList();
+            case "soon" -> all.stream()
+                    .filter(b -> isDueSoon(b, today))
+                    // soonest first: the next person to chase is at the top
+                    .sorted(Comparator.comparing(b -> String.valueOf(b.get("nextCycleDate"))))
+                    .toList();
             default -> all;
         };
 
