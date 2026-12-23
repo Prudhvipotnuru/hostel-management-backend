@@ -14,6 +14,8 @@ import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -185,11 +187,10 @@ public class RentController extends ApiSupport {
     public Map<String, Object> rentBalances(Authentication auth,
                                             @RequestHeader("X-Hostel-Id") String hostelHeader,
                                             @RequestParam(defaultValue = "0") int page,
-                                            @RequestParam(defaultValue = "20") int size) {
+                                            @RequestParam(defaultValue = "20") int size,
+                                            @RequestParam(defaultValue = "all") String filter) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         int limit = clampSize(size);
-        Long total = jdbc.queryForObject(
-                "SELECT count(*) FROM residents WHERE hostel_id = ?", Long.class, hostelId);
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT r.id AS "residentId", r.full_name AS "residentName", r.phone_number AS "phoneNumber",
                        r.status,
@@ -197,7 +198,8 @@ public class RentController extends ApiSupport {
                        COALESCE(payments.total_payments, 0) AS "totalPayments",
                        GREATEST(COALESCE(charges.total_charges, 0) - COALESCE(payments.total_payments, 0), 0) AS "amountDue",
                        GREATEST(COALESCE(payments.total_payments, 0) - COALESCE(charges.total_charges, 0), 0) AS "rentCredit",
-                       nextdue.next_due_date AS "nextDueDate"
+                       nextdue.next_due_date::text AS "nextDueDate",
+                       cycle.next_cycle_date::text AS "nextCycleDate"
                 FROM residents r
                 LEFT JOIN (
                     SELECT resident_id, hostel_id, sum(amount) AS total_charges
@@ -227,11 +229,18 @@ public class RentController extends ApiSupport {
                     ) d
                     WHERE d.amount > d.paid
                 ) nextdue ON true
+                -- when the next charge lands, which is what the owner chases before
+                -- it is raised; an unpaid charge is always already past its due date
+                LEFT JOIN LATERAL (
+                    SELECT max(rr.period_end) AS next_cycle_date
+                    FROM rent_records rr
+                    WHERE rr.resident_id = r.id AND rr.hostel_id = r.hostel_id
+                      AND rr.record_type <> 'OPENING_BALANCE'
+                ) cycle ON true
                 WHERE r.hostel_id = ?
                 ORDER BY r.full_name
-                LIMIT ? OFFSET ?
-                """, hostelId, hostelId, hostelId, limit, pageOffset(page, limit));
-        return pageOf(rows, total == null ? 0 : total, page, limit);
+                """, hostelId, hostelId, hostelId);
+        return pageBalances(rows, filter, page, limit);
     }
 
     @PostMapping("/payments")
@@ -282,5 +291,63 @@ public class RentController extends ApiSupport {
                 LIMIT ? OFFSET ?
                 """, hostelId, residentId, residentId, limit, pageOffset(page, limit));
         return pageOf(rows, total == null ? 0 : total, page, limit);
+    }
+
+    /**
+     * Filters, counts and pages the balances in one place.
+     *
+     * <p>The counts have to cover every resident, not the current page: a badge
+     * that says "1" when three people qualify is worse than no badge.
+     */
+    private Map<String, Object> pageBalances(List<Map<String, Object>> all, String filter,
+                                             int page, int limit) {
+        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        Map<String, Object> counts = new LinkedHashMap<>();
+        counts.put("all", all.size());
+        counts.put("due", all.stream().filter(this::owes).count());
+        counts.put("credit", all.stream().filter(this::hasCredit).count());
+        counts.put("clear", all.stream().filter(b -> !owes(b) && !hasCredit(b)).count());
+        counts.put("soon", all.stream().filter(b -> isDueSoon(b, today)).count());
+
+        List<Map<String, Object>> filtered = switch (filter == null ? "all" : filter) {
+            case "due" -> all.stream().filter(this::owes).toList();
+            case "credit" -> all.stream().filter(this::hasCredit).toList();
+            case "clear" -> all.stream().filter(b -> !owes(b) && !hasCredit(b)).toList();
+            case "soon" -> all.stream()
+                    .filter(b -> isDueSoon(b, today))
+                    // soonest first: the next person to chase is at the top
+                    .sorted(Comparator.comparing(b -> String.valueOf(b.get("nextCycleDate"))))
+                    .toList();
+            default -> all;
+        };
+
+        int from = Math.min(pageOffset(page, limit), filtered.size());
+        int to = Math.min(from + limit, filtered.size());
+        Map<String, Object> result = new LinkedHashMap<>(
+                pageOf(filtered.subList(from, to), filtered.size(), page, limit));
+        result.put("counts", counts);
+        return result;
+    }
+
+    private boolean owes(Map<String, Object> balance) {
+        return dec(balance.get("amountDue")).signum() > 0;
+    }
+
+    private boolean hasCredit(Map<String, Object> balance) {
+        return dec(balance.get("rentCredit")).signum() > 0;
+    }
+
+    /** Up to date, and the next cycle starts within a week: ask them in advance. */
+    private boolean isDueSoon(Map<String, Object> balance, LocalDate today) {
+        if (owes(balance)) return false;
+        Object value = balance.get("nextCycleDate");
+        if (value == null) return false;
+        LocalDate next = LocalDate.parse(value.toString().substring(0, 10));
+        long days = ChronoUnit.DAYS.between(today, next);
+        return days >= 0 && days <= 7;
+    }
+
+    private static BigDecimal dec(Object value) {
+        return value == null ? BigDecimal.ZERO : new BigDecimal(value.toString());
     }
 }
