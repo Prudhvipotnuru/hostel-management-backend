@@ -274,7 +274,7 @@ public class RentController extends ApiSupport {
                 """, Long.class, hostelId, residentId, residentId);
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT p.id, p.resident_id AS "residentId", r.full_name AS "residentName",
-                       p.amount, p.payment_date AS "paymentDate", p.created_at AS "createdAt", p.method,
+                       p.amount, p.payment_date::text AS "paymentDate", p.created_at AS "createdAt", p.method,
                        p.reference_number AS "referenceNumber", p.note
                 FROM rent_payments p JOIN residents r ON r.id = p.resident_id
                 WHERE p.hostel_id = ? AND (?::uuid IS NULL OR p.resident_id = ?)
