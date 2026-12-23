@@ -134,7 +134,7 @@ public class RentController extends ApiSupport {
                 ),
                 ordered_records AS (
                     SELECT rr.id, rr.resident_id, rr.hostel_id, r.full_name AS resident_name,
-                           rr.period_start, rr.period_end, rr.due_date, rr.record_type, rr.amount,
+                           rr.period_start, rr.period_end, rr.due_date, rr.record_type, rr.amount, rr.created_at,
                            COALESCE(p.total_paid, 0) AS total_paid,
                            COALESCE(sum(rr.amount) OVER (
                                PARTITION BY rr.resident_id ORDER BY rr.due_date, rr.period_start, rr.created_at, rr.id
@@ -153,7 +153,8 @@ public class RentController extends ApiSupport {
                 SELECT id, resident_id AS "residentId", resident_name AS "residentName",
                        period_start AS "periodStart", period_end AS "periodEnd",
                        due_date AS "dueDate", record_type AS "recordType", amount,
-                       amount_paid AS "amountPaid", amount - amount_paid AS outstanding
+                       amount_paid AS "amountPaid", amount - amount_paid AS outstanding,
+                       created_at AS "createdAt"
                 FROM account_balances
                 WHERE NOT ? OR amount > amount_paid
                 ORDER BY due_date DESC, resident_name
@@ -175,7 +176,8 @@ public class RentController extends ApiSupport {
                             rs.getBigDecimal("amount"),
                             rs.getBigDecimal("amountPaid"),
                             outstanding,
-                            status);
+                            status,
+                            rs.getObject("createdAt", java.time.OffsetDateTime.class));
                 }, hostelId, hostelId, outstandingOnly);
     }
 
@@ -272,7 +274,7 @@ public class RentController extends ApiSupport {
                 """, Long.class, hostelId, residentId, residentId);
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT p.id, p.resident_id AS "residentId", r.full_name AS "residentName",
-                       p.amount, p.payment_date AS "paymentDate", p.method,
+                       p.amount, p.payment_date::text AS "paymentDate", p.created_at AS "createdAt", p.method,
                        p.reference_number AS "referenceNumber", p.note
                 FROM rent_payments p JOIN residents r ON r.id = p.resident_id
                 WHERE p.hostel_id = ? AND (?::uuid IS NULL OR p.resident_id = ?)
