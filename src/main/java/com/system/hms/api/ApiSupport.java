@@ -24,6 +24,20 @@ public abstract class ApiSupport {
         return hostelAccess.ownedHostel(auth, hostelHeader);
     }
 
+    /** Optional features granted to this owner. Absent key = not granted. */
+    protected List<String> features(Authentication auth) {
+        return hostelAccess.ownerFeatures(ownerId(auth));
+    }
+
+    /** Refuses the request unless the owner was sold this feature. */
+    protected void requireFeature(Authentication auth, String key) {
+        if (!features(auth).contains(key)) {
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.FORBIDDEN,
+                    "This feature is not included in your plan.");
+        }
+    }
+
     protected UUID ownerId(Authentication auth) {
         return hostelAccess.ownerId(auth);
     }

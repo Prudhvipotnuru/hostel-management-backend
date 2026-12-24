@@ -15,7 +15,13 @@ public final class FeatureKeys {
     /** Automatic rent reminders. Costs money per message and contacts residents. */
     public static final String AUTO_REMINDERS = "AUTO_REMINDERS";
 
-    public static final Set<String> KNOWN = Set.of(AUTO_REMINDERS);
+    /** The tap-to-send WhatsApp reminder button on a dues card. */
+    public static final String WHATSAPP_REMINDER = "WHATSAPP_REMINDER";
+
+    /** The security deposits module. */
+    public static final String SECURITY_DEPOSITS = "SECURITY_DEPOSITS";
+
+    public static final Set<String> KNOWN = Set.of(AUTO_REMINDERS, WHATSAPP_REMINDER, SECURITY_DEPOSITS);
 
     private FeatureKeys() {
     }

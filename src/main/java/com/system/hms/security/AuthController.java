@@ -18,12 +18,16 @@ import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.Base64;
 import java.util.Map;
+import java.util.List;
 import java.util.UUID;
 
 @RestController
 @RequestMapping("/api/v1/auth")
 public class AuthController {
     private static final String COOKIE_NAME = "hms_refresh";
+    private static final org.slf4j.Logger LOG =
+            org.slf4j.LoggerFactory.getLogger(AuthController.class);
+
     private final JdbcTemplate jdbc;
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
@@ -97,6 +101,13 @@ public class AuthController {
         clearRefreshCookie(response);
     }
 
+    private List<String> ownerFeatures(UUID ownerId) {
+        List<String> stored = jdbc.queryForList(
+                "SELECT feature_key FROM owner_features WHERE owner_id = ? ORDER BY feature_key",
+                String.class, ownerId);
+        return com.system.hms.support.FeatureKeys.resolve(stored, message -> LOG.warn("{}", message));
+    }
+
     @GetMapping("/me")
     public Map<String, Object> me(org.springframework.security.core.Authentication authentication) {
         UUID ownerId = UUID.fromString(authentication.getName());
@@ -107,7 +118,9 @@ public class AuthController {
         if (owners.size() != 1) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Owner account no longer exists");
         }
-        return owners.getFirst();
+        Map<String, Object> owner = owners.getFirst();
+        owner.put("features", ownerFeatures(ownerId));
+        return owner;
     }
 
     private Map<String, Object> loginResponse(Map<String, Object> owner) {
@@ -115,7 +128,8 @@ public class AuthController {
                 "tokenType", "Bearer", "expiresIn", 60 * 15,
                 "owner", Map.of("id", owner.get("id"), "fullName", owner.get("full_name"),
                         "email", owner.get("email") == null ? "" : owner.get("email"),
-                        "phoneNumber", owner.get("phone_number") == null ? "" : owner.get("phone_number")));
+                        "phoneNumber", owner.get("phone_number") == null ? "" : owner.get("phone_number"),
+                        "features", ownerFeatures((UUID) owner.get("id"))));
     }
 
     private void storeRefreshToken(UUID ownerId, String token) {

@@ -32,6 +32,7 @@ public class DepositController extends ApiSupport {
     public Map<String, Object> deposits(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
                                          @PathVariable UUID residentId) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
+        requireFeature(auth, com.system.hms.support.FeatureKeys.SECURITY_DEPOSITS);
         requireResident(hostelId, residentId, false);
         List<Map<String, Object>> transactions = jdbc.queryForList("""
                 SELECT id, transaction_type AS "transactionType", amount,
@@ -54,6 +55,7 @@ public class DepositController extends ApiSupport {
             @RequestHeader("X-Hostel-Id") String hostelHeader, @PathVariable UUID residentId,
             @Valid @RequestBody DepositRequest request) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
+        requireFeature(auth, com.system.hms.support.FeatureKeys.SECURITY_DEPOSITS);
         requireResident(hostelId, residentId, false);
         String type = request.transactionType().trim().toUpperCase();
         if (!Set.of("COLLECTION", "DEDUCTION", "REFUND").contains(type)) {
