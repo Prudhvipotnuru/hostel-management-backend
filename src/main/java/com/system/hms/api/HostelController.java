@@ -2,6 +2,9 @@ package com.system.hms.api;
 
 import org.springframework.web.bind.annotation.*;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import com.system.hms.support.FeatureKeys;
 import com.system.hms.support.HostelAccess;
 
 import jakarta.validation.Valid;
@@ -20,6 +23,7 @@ import com.system.hms.api.dto.*;
 @RestController
 @RequestMapping("/api/v1")
 public class HostelController extends ApiSupport {
+    private static final Logger log = LoggerFactory.getLogger(HostelController.class);
     private final JdbcTemplate jdbc;
 
     public HostelController(JdbcTemplate jdbc, HostelAccess hostelAccess) {
@@ -29,12 +33,20 @@ public class HostelController extends ApiSupport {
 
     @GetMapping("/hostels")
     public List<Map<String, Object>> listHostels(Authentication auth) {
-        return jdbc.queryForList("""
+        List<Map<String, Object>> hostels = jdbc.queryForList("""
                 SELECT id, name, address, currency, time_zone AS "timeZone",
                        default_monthly_rent AS "defaultMonthlyRent",
                        default_daily_rate AS "defaultDailyRate"
                 FROM hostels WHERE owner_id = ? ORDER BY name
                 """, ownerId(auth));
+        for (Map<String, Object> hostel : hostels) {
+            List<String> stored = jdbc.queryForList(
+                    "SELECT feature_key FROM hostel_features WHERE hostel_id = ? ORDER BY feature_key",
+                    String.class, hostel.get("id"));
+            hostel.put("features", FeatureKeys.resolve(stored,
+                    message -> log.warn("{}", message)));
+        }
+        return hostels;
     }
 
     //API to create a new hostel
