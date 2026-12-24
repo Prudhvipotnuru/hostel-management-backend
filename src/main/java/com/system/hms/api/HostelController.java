@@ -2,6 +2,8 @@ package com.system.hms.api;
 
 import org.springframework.web.bind.annotation.*;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import com.system.hms.support.HostelAccess;
 
 import jakarta.validation.Valid;
@@ -20,6 +22,7 @@ import com.system.hms.api.dto.*;
 @RestController
 @RequestMapping("/api/v1")
 public class HostelController extends ApiSupport {
+    private static final Logger log = LoggerFactory.getLogger(HostelController.class);
     private final JdbcTemplate jdbc;
 
     public HostelController(JdbcTemplate jdbc, HostelAccess hostelAccess) {

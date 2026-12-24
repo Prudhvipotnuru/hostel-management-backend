@@ -15,6 +15,9 @@ import java.util.UUID;
 @Component
 public class HostelAccess {
 
+    private static final org.slf4j.Logger LOG =
+            org.slf4j.LoggerFactory.getLogger(HostelAccess.class);
+
     private final JdbcTemplate jdbc;
 
     public HostelAccess(JdbcTemplate jdbc) {
@@ -34,6 +37,14 @@ public class HostelAccess {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Hostel not found");
         }
         return hostelId;
+    }
+
+    /** Optional features granted to this owner. Absent key = not granted. */
+    public java.util.List<String> ownerFeatures(UUID ownerId) {
+        java.util.List<String> stored = jdbc.queryForList(
+                "SELECT feature_key FROM owner_features WHERE owner_id = ? ORDER BY feature_key",
+                String.class, ownerId);
+        return FeatureKeys.resolve(stored, message -> LOG.warn("{}", message));
     }
 
     public UUID ownerId(Authentication auth) {
