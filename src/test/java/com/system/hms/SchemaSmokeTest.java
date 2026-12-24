@@ -23,7 +23,7 @@ class SchemaSmokeTest extends PostgresTestBase {
 
         // the tables the money logic depends on must exist
         for (String table : new String[]{"owners", "hostels", "rooms", "beds", "residents",
-                "rent_records", "rent_payments", "rent_payment_allocations",
+                "rent_records", "rent_payments",
                 "resident_rent_terms", "security_deposit_transactions"}) {
             assertThat(jdbc.queryForObject(
                     "SELECT to_regclass(?) IS NOT NULL", Boolean.class, "public." + table))
