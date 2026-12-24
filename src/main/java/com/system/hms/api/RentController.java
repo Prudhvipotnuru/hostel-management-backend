@@ -3,6 +3,7 @@ package com.system.hms.api;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import com.system.hms.support.HostelAccess;
+import com.system.hms.support.Values;
 
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
@@ -17,6 +18,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.Map;
 import java.util.UUID;
 import com.system.hms.api.dto.*;
@@ -243,6 +245,8 @@ public class RentController extends ApiSupport {
         return pageBalances(rows, filter, page, limit);
     }
 
+    private static final BigDecimal MAX_PAYMENT = new BigDecimal("100000");
+
     @PostMapping("/payments")
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
@@ -250,13 +254,42 @@ public class RentController extends ApiSupport {
                                               @Valid @RequestBody PaymentRequest request) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         requireResident(hostelId, request.residentId(), false);
+
+        // The database would refuse these too, but as a constraint violation that
+        // surfaces as "conflicts with existing records". Say what is actually wrong.
+        String method = request.method().trim().toUpperCase();
+        if (!Set.of("CASH", "UPI", "BANK_TRANSFER").contains(method)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Unknown payment method. Use CASH, UPI or BANK_TRANSFER.");
+        }
+        if (request.amount().compareTo(MAX_PAYMENT) > 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Payment amount looks wrong. Check it and try again.");
+        }
+        Map<String, Object> resident = jdbc.queryForMap(
+                "SELECT joined_on, status FROM residents WHERE id = ? AND hostel_id = ?",
+                request.residentId(), hostelId);
+        LocalDate joinedOn = Values.toLocalDate(resident.get("joined_on"));
+        if (request.paymentDate().isBefore(joinedOn)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Payment date is before the resident joined (" + joinedOn + ").");
+        }
+        if (request.paymentDate().isAfter(LocalDate.now(ZoneId.of("Asia/Kolkata")))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Payment date is in the future.");
+        }
+        if (!"ACTIVE".equals(String.valueOf(resident.get("status")))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "This resident has checked out. Payments cannot be recorded for them.");
+        }
+
         UUID ownerId = ownerId(auth);
         UUID paymentId = jdbc.queryForObject("""
                 INSERT INTO rent_payments (hostel_id, resident_id, amount, payment_date, method,
                                            reference_number, note, recorded_by_owner_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
                 """, UUID.class, hostelId, request.residentId(), request.amount(), request.paymentDate(),
-                request.method().trim().toUpperCase(), request.referenceNumber(), request.note(), ownerId);
+                method, request.referenceNumber(), request.note(), ownerId);
         BigDecimal totalRent = jdbc.queryForObject(
                 "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
                 BigDecimal.class, request.residentId(), hostelId);

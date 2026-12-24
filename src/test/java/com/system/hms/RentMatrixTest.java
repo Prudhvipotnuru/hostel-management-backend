@@ -40,7 +40,9 @@ class RentMatrixTest extends ApiTestSupport {
 
         for (int month : MONTHS) {
             for (int joinDay : JOIN_DAYS) {
-                LocalDate joined = LocalDate.of(2026, month, Math.min(joinDay, LocalDate.of(2026, month, 1).lengthOfMonth()));
+                // a past year: a resident cannot be paid before the day they joined, and
+                // 28-31 December of the current year is still in the future
+                LocalDate joined = LocalDate.of(2025, month, Math.min(joinDay, LocalDate.of(2025, month, 1).lengthOfMonth()));
                 for (int cycleDay : CYCLE_DAYS) {
                     for (String pattern : PATTERNS) {
                         scenarios.incrementAndGet();
