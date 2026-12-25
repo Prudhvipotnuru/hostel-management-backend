@@ -251,9 +251,21 @@ public class RentController extends ApiSupport {
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
     public Map<String, Object> recordPayment(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                              @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyHeader,
                                               @Valid @RequestBody PaymentRequest request) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         requireResident(hostelId, request.residentId(), false);
+
+        // one key per filled form: a retry or a double tap finds the same payment
+        UUID idempotencyKey = null;
+        if (idempotencyHeader != null && !idempotencyHeader.isBlank()) {
+            try {
+                idempotencyKey = UUID.fromString(idempotencyHeader.trim());
+            } catch (IllegalArgumentException invalid) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "Idempotency-Key must be a UUID");
+            }
+        }
 
         // The database would refuse these too, but as a constraint violation that
         // surfaces as "conflicts with existing records". Say what is actually wrong.
@@ -284,12 +296,19 @@ public class RentController extends ApiSupport {
         }
 
         UUID ownerId = ownerId(auth);
-        UUID paymentId = jdbc.queryForObject("""
+        List<UUID> inserted = jdbc.queryForList("""
                 INSERT INTO rent_payments (hostel_id, resident_id, amount, payment_date, method,
-                                           reference_number, note, recorded_by_owner_id)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+                                           reference_number, note, recorded_by_owner_id, idempotency_key)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (idempotency_key) DO NOTHING
+                RETURNING id
                 """, UUID.class, hostelId, request.residentId(), request.amount(), request.paymentDate(),
-                method, request.referenceNumber(), request.note(), ownerId);
+                method, request.referenceNumber(), request.note(), ownerId, idempotencyKey);
+        // a repeat of the same form inserted nothing: hand back the payment it made
+        UUID paymentId = inserted.isEmpty()
+                ? jdbc.queryForObject("SELECT id FROM rent_payments WHERE idempotency_key = ?",
+                        UUID.class, idempotencyKey)
+                : inserted.getFirst();
         BigDecimal totalRent = jdbc.queryForObject(
                 "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
                 BigDecimal.class, request.residentId(), hostelId);
