@@ -81,7 +81,8 @@ public class SecurityConfiguration {
         }
         configuration.setAllowedOriginPatterns(patterns);
         configuration.setAllowedMethods(List.of("GET", "POST", "PATCH", "DELETE", "OPTIONS"));
-        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Hostel-Id", "X-Provisioning-Key"));
+        configuration.setAllowedHeaders(List.of("Authorization", "Content-Type", "X-Hostel-Id",
+                "X-Provisioning-Key", "Idempotency-Key"));
         configuration.setAllowCredentials(true);
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/api/**", configuration);
