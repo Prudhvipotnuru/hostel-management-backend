@@ -9,5 +9,6 @@ import java.math.BigDecimal;
  * hostel default again.
  */
 public record RoomRatesRequest(@DecimalMin("0.00") BigDecimal monthlyRent,
-                               @DecimalMin("0.00") BigDecimal dailyRate) {
+                               @DecimalMin("0.00") BigDecimal dailyRate,
+                               Boolean applyToResidents) {
 }

@@ -25,6 +25,7 @@ public record ResidentDetail(
         String roomNumber,
         BigDecimal monthlyRent,
         BigDecimal dailyRate,
+        String billingMode,
         String billingMethod,
         Integer cycleDay,
         BigDecimal totalRent,

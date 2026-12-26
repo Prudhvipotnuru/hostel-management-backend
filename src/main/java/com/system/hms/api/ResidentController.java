@@ -15,6 +15,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
@@ -50,13 +51,14 @@ public class ResidentController extends ApiSupport {
                        r.email, r.status, r.joined_on AS "joinedOn",
                        b.bed_label AS "bedLabel", ro.room_number AS "roomNumber",
                        t.monthly_rent AS "monthlyRent", t.daily_rate AS "dailyRate",
+                       t.billing_mode AS "billingMode",
                        t.billing_method AS "billingMethod", t.cycle_day AS "cycleDay"
                 FROM residents r
                 LEFT JOIN bed_allocations a ON a.resident_id = r.id AND a.ended_on IS NULL
                 LEFT JOIN beds b ON b.id = a.bed_id
                 LEFT JOIN rooms ro ON ro.id = b.room_id
                 LEFT JOIN LATERAL (
-                    SELECT monthly_rent, daily_rate, billing_method, cycle_day
+                    SELECT monthly_rent, daily_rate, billing_method, cycle_day, billing_mode
                     FROM resident_rent_terms t
                     WHERE t.resident_id = r.id AND t.effective_to IS NULL
                     ORDER BY effective_from DESC LIMIT 1
@@ -78,14 +80,24 @@ public class ResidentController extends ApiSupport {
                 "SELECT default_monthly_rent, default_daily_rate FROM hostels WHERE id = ?", hostelId);
         BigDecimal monthlyRent = request.monthlyRent() == null
                 ? (BigDecimal) defaults.get("default_monthly_rent") : request.monthlyRent();
-        BigDecimal dailyRate = request.dailyRate() == null
-                ? (BigDecimal) defaults.get("default_daily_rate") : request.dailyRate();
-        if (monthlyRent == null || dailyRate == null) {
+        // the per-day figure for a monthly resident is derived: monthly / 30.
+        // An explicit dailyRate is the owner's override for this bill.
+        BigDecimal dailyRate = request.dailyRate() != null
+                ? request.dailyRate()
+                : com.system.hms.rent.Proration.derivedRate(monthlyRent);
+        if (monthlyRent == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Set hostel default rent values or provide resident rent values");
         }
 
-        String method = request.billingMethod().trim().toUpperCase();
+        String billingMode = request.billingMode() == null ? "MONTHLY" : request.billingMode().trim().toUpperCase();
+        if (!java.util.Set.of("MONTHLY", "DAILY").contains(billingMode)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "billingMode must be MONTHLY or DAILY");
+        }
+        if ("DAILY".equals(billingMode) && request.dailyRate() == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A daily stay needs a daily rate");
+        }
+        String method = request.billingMethod() == null ? "JOINING_DATE" : request.billingMethod().trim().toUpperCase();
         int cycleDay = switch (method) {
             case "JOINING_DATE" -> request.joinedOn().getDayOfMonth();
             case "FIRST_OF_MONTH" -> 1;
@@ -113,9 +125,10 @@ public class ResidentController extends ApiSupport {
                 request.joinedOn(), billingStart);
         UUID termsId = jdbc.queryForObject("""
                 INSERT INTO resident_rent_terms
-                  (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from)
-                VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
-                """, UUID.class, hostelId, residentId, monthlyRent, dailyRate, method, cycleDay, billingStart);
+                  (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from, billing_mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+                """, UUID.class, hostelId, residentId, monthlyRent, dailyRate, method, cycleDay, billingStart,
+                billingMode);
 
         if (request.bedId() != null) {
             jdbc.queryForList("SELECT id FROM beds WHERE id = ? AND hostel_id = ? FOR UPDATE",
@@ -134,8 +147,19 @@ public class ResidentController extends ApiSupport {
                     """, hostelId, residentId, request.bedId(), request.joinedOn());
         }
 
-        rentRecordService.createInitialRecords(hostelId, residentId, termsId, billingStart,
-                method, cycleDay, monthlyRent, dailyRate, request.openingBalance());
+        if ("DAILY".equals(billingMode)) {
+            // a day-based stay is one charge: days x rate. No cycles, no proration.
+            if (request.stayDays() == null || request.stayDays() < 1) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "A daily stay needs the number of days");
+            }
+            rentRecordService.createDailyStay(hostelId, residentId, termsId, billingStart,
+                    request.stayDays(), dailyRate);
+        } else {
+            rentRecordService.createInitialRecords(hostelId, residentId, termsId, billingStart,
+                    method, cycleDay, monthlyRent, dailyRate, request.openingBalance(),
+                    request.prorationAmount());
+        }
         return jdbc.queryForMap("""
                 SELECT id, full_name AS "fullName", phone_number AS "phoneNumber", status,
                        joined_on AS "joinedOn"
@@ -157,13 +181,14 @@ public class ResidentController extends ApiSupport {
                        r.status, r.joined_on AS "joinedOn", r.checked_out_on AS "checkedOutOn",
                        b.id AS "bedId", b.bed_label AS "bedLabel", ro.room_number AS "roomNumber",
                        t.monthly_rent AS "monthlyRent", t.daily_rate AS "dailyRate",
+                       t.billing_mode AS "billingMode",
                        t.billing_method AS "billingMethod", t.cycle_day AS "cycleDay"
                 FROM residents r
                 LEFT JOIN bed_allocations a ON a.resident_id = r.id AND a.ended_on IS NULL
                 LEFT JOIN beds b ON b.id = a.bed_id
                 LEFT JOIN rooms ro ON ro.id = b.room_id
                 LEFT JOIN LATERAL (
-                    SELECT monthly_rent, daily_rate, billing_method, cycle_day
+                    SELECT monthly_rent, daily_rate, billing_method, cycle_day, billing_mode
                     FROM resident_rent_terms tt
                     WHERE tt.resident_id = r.id AND tt.effective_to IS NULL
                     ORDER BY tt.effective_from DESC LIMIT 1
@@ -182,6 +207,7 @@ public class ResidentController extends ApiSupport {
                         rs.getString("roomNumber"),
                         rs.getBigDecimal("monthlyRent"),
                         rs.getBigDecimal("dailyRate"),
+                        rs.getString("billingMode"),
                         rs.getString("billingMethod"),
                         rs.getObject("cycleDay", Integer.class),
                         null, null, null, null, null, null, 0, 0, null, null),
@@ -241,7 +267,7 @@ public class ResidentController extends ApiSupport {
         return new ResidentDetail(
                 base.id(), base.fullName(), base.phoneNumber(), base.email(), base.status(),
                 base.joinedOn(), base.checkedOutOn(), base.bedId(), base.bedLabel(), base.roomNumber(),
-                base.monthlyRent(), base.dailyRate(), base.billingMethod(), base.cycleDay(),
+                base.monthlyRent(), base.dailyRate(), base.billingMode(), base.billingMethod(), base.cycleDay(),
                 totalRent, totalPaid, amountDue, totalPaid.subtract(totalRent).max(BigDecimal.ZERO),
                 deposit == null ? BigDecimal.ZERO : deposit,
                 Values.toLocalDate(money.get("nextDueDate")),
@@ -380,6 +406,28 @@ public class ResidentController extends ApiSupport {
                 VALUES (?, ?, ?, ?)
                 """, hostelId, residentId, request.bedId(), today);
 
+        // A different room can mean a different rent. The change takes effect at
+        // the next cycle boundary, never mid-cycle: the current period is already
+        // billed and stays as it is.
+        if (request.newMonthlyRent() != null) {
+            Map<String, Object> terms = jdbc.queryForMap("""
+                    SELECT id, monthly_rent, cycle_day, billing_method FROM resident_rent_terms
+                    WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
+                    ORDER BY effective_from DESC LIMIT 1
+                    """, residentId, hostelId);
+            int cycleDay = ((Number) terms.get("cycle_day")).intValue();
+            LocalDate from = nextCycleBoundary(today, cycleDay);
+            jdbc.update("UPDATE resident_rent_terms SET effective_to = ? WHERE id = ?",
+                    from.minusDays(1), terms.get("id"));
+            jdbc.update("""
+                    INSERT INTO resident_rent_terms
+                      (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """, hostelId, residentId, request.newMonthlyRent(),
+                    com.system.hms.rent.Proration.derivedRate(request.newMonthlyRent()),
+                    terms.get("billing_method"), cycleDay, from);
+        }
+
         return jdbc.queryForMap("""
                 SELECT a.started_on AS "startedOn", b.id AS "bedId", b.bed_label AS "bedLabel",
                        ro.room_number AS "roomNumber"
@@ -388,5 +436,14 @@ public class ResidentController extends ApiSupport {
                 JOIN rooms ro ON ro.id = b.room_id
                 WHERE a.resident_id = ? AND a.hostel_id = ? AND a.ended_on IS NULL
                 """, residentId, hostelId);
+    }
+
+    private LocalDate nextCycleBoundary(LocalDate from, int cycleDay) {
+        LocalDate boundary = cycleDate(YearMonth.from(from), cycleDay);
+        return boundary.isAfter(from) ? boundary : cycleDate(YearMonth.from(from).plusMonths(1), cycleDay);
+    }
+
+    private LocalDate cycleDate(YearMonth month, int day) {
+        return month.atDay(Math.min(day, month.lengthOfMonth()));
     }
 }

@@ -63,11 +63,22 @@ public class RentController extends ApiSupport {
         LocalDate boundary = cycleDate(YearMonth.from(effectiveFrom), cycleDay);
         if (boundary.isBefore(effectiveFrom)) boundary = cycleDate(YearMonth.from(effectiveFrom).plusMonths(1), cycleDay);
         long transitionDays = ChronoUnit.DAYS.between(effectiveFrom, boundary);
-        BigDecimal transitionAmount = request.dailyRate().multiply(BigDecimal.valueOf(transitionDays))
-                .setScale(2, java.math.RoundingMode.HALF_UP);
-        return Map.of("residentId", residentId, "effectiveFrom", effectiveFrom, "billingMethod", method,
-                "cycleDay", cycleDay, "monthlyRent", request.monthlyRent(), "dailyRate", request.dailyRate(),
-                "transitionEndsOn", boundary, "transitionDays", transitionDays, "transitionProration", transitionAmount);
+        BigDecimal derivedRate = com.system.hms.rent.Proration.derivedRate(request.monthlyRent());
+        BigDecimal rateUsed = request.dailyRate() != null ? request.dailyRate() : derivedRate;
+        BigDecimal transitionAmount = com.system.hms.rent.Proration.amount(request.monthlyRent(), rateUsed, transitionDays);
+        Map<String, Object> preview = new java.util.LinkedHashMap<>();
+        preview.put("residentId", residentId);
+        preview.put("effectiveFrom", effectiveFrom);
+        preview.put("billingMethod", method);
+        preview.put("cycleDay", cycleDay);
+        preview.put("monthlyRent", request.monthlyRent());
+        preview.put("dailyRate", request.dailyRate());
+        preview.put("transitionEndsOn", boundary);
+        preview.put("transitionDays", transitionDays);
+        preview.put("derivedRate", derivedRate);
+        preview.put("rateUsed", rateUsed);
+        preview.put("transitionProration", transitionAmount);
+        return preview;
     }
 
     @PatchMapping("/residents/{residentId}/rent-terms")
@@ -113,12 +124,23 @@ public class RentController extends ApiSupport {
         LocalDate boundary = cycleDate(YearMonth.from(effectiveFrom), cycleDay);
         if (boundary.isBefore(effectiveFrom)) boundary = cycleDate(YearMonth.from(effectiveFrom).plusMonths(1), cycleDay);
         long transitionDays = ChronoUnit.DAYS.between(effectiveFrom, boundary);
-        BigDecimal transitionAmount = request.dailyRate().multiply(BigDecimal.valueOf(transitionDays))
-                .setScale(2, java.math.RoundingMode.HALF_UP);
-        return Map.of("rentTermsId", termsId, "residentId", residentId, "effectiveFrom", effectiveFrom,
-                "billingMethod", method, "cycleDay", cycleDay, "monthlyRent", request.monthlyRent(),
-                "dailyRate", request.dailyRate(), "transitionEndsOn", boundary,
-                "transitionDays", transitionDays, "transitionProration", transitionAmount);
+        BigDecimal derivedRate = com.system.hms.rent.Proration.derivedRate(request.monthlyRent());
+        BigDecimal rateUsed = request.dailyRate() != null ? request.dailyRate() : derivedRate;
+        BigDecimal transitionAmount = com.system.hms.rent.Proration.amount(request.monthlyRent(), rateUsed, transitionDays);
+        Map<String, Object> changed = new java.util.LinkedHashMap<>();
+        changed.put("rentTermsId", termsId);
+        changed.put("residentId", residentId);
+        changed.put("effectiveFrom", effectiveFrom);
+        changed.put("billingMethod", method);
+        changed.put("cycleDay", cycleDay);
+        changed.put("monthlyRent", request.monthlyRent());
+        changed.put("dailyRate", request.dailyRate());
+        changed.put("transitionEndsOn", boundary);
+        changed.put("transitionDays", transitionDays);
+        changed.put("derivedRate", derivedRate);
+        changed.put("rateUsed", rateUsed);
+        changed.put("transitionProration", transitionAmount);
+        return changed;
     }
 
     private LocalDate cycleDate(YearMonth month, int cycleDay) {

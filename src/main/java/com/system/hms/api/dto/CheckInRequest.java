@@ -16,6 +16,12 @@ public record CheckInRequest(@NotBlank String fullName, @NotBlank String phoneNu
                                  @DecimalMin("0.00") BigDecimal dailyRate,
                                  // when billing starts, if different from joinedOn (migration)
                                  LocalDate billingStartOn,
+                                 // MONTHLY (default) bills by cycle; DAILY bills days x dailyRate
+                                 String billingMode,
+                                 // only for DAILY: how many days the stay is booked for
+                                 Integer stayDays,
+                                 // the amount the owner typed for the first part-month bill
+                                 @DecimalMin("0.00") BigDecimal prorationAmount,
                                  // what they already owed before being entered here
                                  @DecimalMin("0.01") BigDecimal openingBalance) {
 }

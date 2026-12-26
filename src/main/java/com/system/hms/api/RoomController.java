@@ -9,6 +9,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import java.time.LocalDate;
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -28,24 +31,29 @@ public class RoomController extends ApiSupport {
     @GetMapping("/rooms")
     public Map<String, Object> listRooms(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
                                          @RequestParam(defaultValue = "0") int page,
-                                         @RequestParam(defaultValue = "20") int size) {
+                                         @RequestParam(defaultValue = "20") int size,
+                                         @RequestParam(defaultValue = "false") boolean archived) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         int limit = clampSize(size);
         Long total = jdbc.queryForObject(
-                "SELECT count(*) FROM rooms WHERE hostel_id = ?", Long.class, hostelId);
+                "SELECT count(*) FROM rooms WHERE hostel_id = ? AND (archived_at IS NOT NULL) = ?",
+                Long.class, hostelId, archived);
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT ro.id, ro.room_number AS "roomNumber", ro.floor_label AS "floorLabel",
-                       ro.monthly_rent AS "monthlyRent", ro.daily_rate AS "dailyRate",
+                       ro.note, ro.monthly_rent AS "monthlyRent", ro.daily_rate AS "dailyRate",
+                       ro.proration_rate AS "prorationRate",
                        count(b.id) AS "bedCount",
                        count(a.id) FILTER (WHERE a.id IS NOT NULL) AS "occupiedBeds",
-                       count(b.id) FILTER (WHERE b.status = 'AVAILABLE' AND a.id IS NULL) AS "availableBeds"
+                       count(b.id) FILTER (WHERE b.status = 'AVAILABLE' AND a.id IS NULL) AS "availableBeds",
+                       EXISTS (SELECT 1 FROM bed_allocations a2 JOIN beds b2 ON b2.id = a2.bed_id
+                               WHERE b2.room_id = ro.id) AS "hadResidents"
                 FROM rooms ro
                 LEFT JOIN beds b ON b.room_id = ro.id AND b.status <> 'INACTIVE'
                 LEFT JOIN bed_allocations a ON a.bed_id = b.id AND a.ended_on IS NULL
-                WHERE ro.hostel_id = ?
+                WHERE ro.hostel_id = ? AND (ro.archived_at IS NOT NULL) = ?
                 GROUP BY ro.id ORDER BY ro.room_number
                 LIMIT ? OFFSET ?
-                """, hostelId, limit, pageOffset(page, limit));
+                """, hostelId, archived, limit, pageOffset(page, limit));
         return pageOf(rows, total == null ? 0 : total, page, limit);
     }
 
@@ -56,21 +64,66 @@ public class RoomController extends ApiSupport {
                                            @Valid @RequestBody CreateRoomRequest request) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         UUID roomId = jdbc.queryForObject("""
-                INSERT INTO rooms (hostel_id, room_number, floor_label, monthly_rent, daily_rate)
-                VALUES (?, ?, ?, ?, ?) RETURNING id
+                INSERT INTO rooms (hostel_id, room_number, floor_label, note, monthly_rent, daily_rate, proration_rate)
+                VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
                 """, UUID.class, hostelId, request.roomNumber().trim(), request.floorLabel(),
-                request.monthlyRent(), request.dailyRate());
+                request.note(), request.monthlyRent(), request.dailyRate(), request.prorationRate());
         for (int number = 1; number <= request.bedCount(); number++) {
             jdbc.update("INSERT INTO beds (hostel_id, room_id, bed_label) VALUES (?, ?, ?)",
                     hostelId, roomId, "Bed " + number);
         }
         return jdbc.queryForMap("""
                 SELECT ro.id, ro.room_number AS "roomNumber", ro.floor_label AS "floorLabel",
-                       ro.monthly_rent AS "monthlyRent", ro.daily_rate AS "dailyRate",
+                       ro.note, ro.monthly_rent AS "monthlyRent", ro.daily_rate AS "dailyRate",
+                       ro.proration_rate AS "prorationRate",
                        count(b.id) AS "bedCount", 0 AS "occupiedBeds", count(b.id) AS "availableBeds"
                 FROM rooms ro JOIN beds b ON b.room_id = ro.id WHERE ro.id = ?
                 GROUP BY ro.id
                 """, roomId);
+    }
+
+    @PatchMapping("/rooms/{roomId}/restore")
+    public Map<String, Object> restoreRoom(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                           @PathVariable UUID roomId) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        int updated = jdbc.update(
+                "UPDATE rooms SET archived_at = NULL WHERE id = ? AND hostel_id = ? AND archived_at IS NOT NULL",
+                roomId, hostelId);
+        if (updated == 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Archived room not found");
+        return Map.of("roomId", roomId, "restored", true);
+    }
+
+    @DeleteMapping("/rooms/{roomId}")
+    public Map<String, Object> removeRoom(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                          @PathVariable UUID roomId) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        Integer owned = jdbc.queryForObject(
+                "SELECT count(*) FROM rooms WHERE id = ? AND hostel_id = ?", Integer.class, roomId, hostelId);
+        if (owned == null || owned == 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Room not found");
+
+        // any history - a resident who lived here, even once - means archive, not delete
+        Integer history = jdbc.queryForObject("""
+                SELECT count(*) FROM bed_allocations a JOIN beds b ON b.id = a.bed_id
+                WHERE b.room_id = ? AND b.hostel_id = ?
+                """, Integer.class, roomId, hostelId);
+        if (history != null && history > 0) {
+            jdbc.update("UPDATE rooms SET archived_at = now() WHERE id = ? AND hostel_id = ?", roomId, hostelId);
+            return Map.of("roomId", roomId, "archived", true);
+        }
+        jdbc.update("DELETE FROM beds WHERE room_id = ? AND hostel_id = ?", roomId, hostelId);
+        jdbc.update("DELETE FROM rooms WHERE id = ? AND hostel_id = ?", roomId, hostelId);
+        return Map.of("roomId", roomId, "deleted", true);
+    }
+
+    @PatchMapping("/rooms/{roomId}/note")
+    public Map<String, Object> setNote(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                       @PathVariable UUID roomId,
+                                       @Valid @RequestBody RoomNoteRequest request) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        int updated = jdbc.update("UPDATE rooms SET note = ?, updated_at = now() WHERE id = ? AND hostel_id = ?",
+                request.note() == null ? null : request.note().trim(), roomId, hostelId);
+        if (updated == 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Room not found");
+        return jdbc.queryForMap("SELECT id, room_number AS \"roomNumber\", note FROM rooms WHERE id = ?", roomId);
     }
 
     @PatchMapping("/rooms/{roomId}/beds")
@@ -154,7 +207,8 @@ public class RoomController extends ApiSupport {
                 FROM beds b JOIN rooms ro ON ro.id = b.room_id
                 LEFT JOIN bed_allocations a ON a.bed_id = b.id AND a.ended_on IS NULL
                 LEFT JOIN residents r ON r.id = a.resident_id
-                WHERE b.hostel_id = ? AND b.status <> 'INACTIVE' ORDER BY ro.room_number, b.bed_label
+                WHERE b.hostel_id = ? AND b.status <> 'INACTIVE' AND ro.archived_at IS NULL
+                ORDER BY ro.room_number, b.bed_label
                 """, hostelId);
     }
 
@@ -176,6 +230,44 @@ public class RoomController extends ApiSupport {
         if (updated.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Room not found");
         }
+
+        // The owner asked for the new rent to apply to everyone in this room.
+        // It starts at the next cycle boundary - the current period is already
+        // billed and is never rewritten.
+        if (Boolean.TRUE.equals(request.applyToResidents()) && request.monthlyRent() != null) {
+            LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+            List<Map<String, Object>> residents = jdbc.queryForList("""
+                    SELECT r.id, t.id AS terms_id, t.cycle_day, t.billing_method
+                    FROM bed_allocations a
+                    JOIN beds b ON b.id = a.bed_id
+                    JOIN residents r ON r.id = a.resident_id
+                    JOIN resident_rent_terms t ON t.resident_id = r.id AND t.effective_to IS NULL
+                    WHERE b.room_id = ? AND b.hostel_id = ? AND a.ended_on IS NULL
+                      AND r.status = 'ACTIVE'
+                    """, roomId, hostelId);
+            for (Map<String, Object> resident : residents) {
+                int cycleDay = ((Number) resident.get("cycle_day")).intValue();
+                LocalDate from = nextCycleBoundary(today, cycleDay);
+                jdbc.update("UPDATE resident_rent_terms SET effective_to = ? WHERE id = ?",
+                        from.minusDays(1), resident.get("terms_id"));
+                jdbc.update("""
+                        INSERT INTO resident_rent_terms
+                          (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """, hostelId, resident.get("id"), request.monthlyRent(),
+                        com.system.hms.rent.Proration.derivedRate(request.monthlyRent()),
+                        resident.get("billing_method"), cycleDay, from);
+            }
+        }
         return updated.get(0);
+    }
+
+    private LocalDate nextCycleBoundary(LocalDate from, int cycleDay) {
+        LocalDate boundary = cycleDate(YearMonth.from(from), cycleDay);
+        return boundary.isAfter(from) ? boundary : cycleDate(YearMonth.from(from).plusMonths(1), cycleDay);
+    }
+
+    private LocalDate cycleDate(YearMonth month, int day) {
+        return month.atDay(Math.min(day, month.lengthOfMonth()));
     }
 }
