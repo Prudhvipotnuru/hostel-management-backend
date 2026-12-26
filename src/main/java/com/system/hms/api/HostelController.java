@@ -8,6 +8,7 @@ import com.system.hms.support.HostelAccess;
 
 import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.security.core.Authentication;
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -35,12 +36,31 @@ public class HostelController extends ApiSupport {
         return jdbc.queryForList("""
                 SELECT id, name, address, currency, time_zone AS "timeZone",
                        default_monthly_rent AS "defaultMonthlyRent",
-                       default_daily_rate AS "defaultDailyRate"
+                       default_daily_rate AS "defaultDailyRate", default_proration_rate AS "defaultProrationRate"
                 FROM hostels WHERE owner_id = ? ORDER BY name
                 """, ownerId(auth));
     }
 
     //API to create a new hostel
+
+    @PatchMapping("/hostels/{hostelId}")
+    public Map<String, Object> updateHostel(Authentication auth, @PathVariable UUID hostelId,
+                                            @Valid @RequestBody UpdateHostelRequest request) {
+        int updated = jdbc.update("""
+                UPDATE hostels SET name = ?, address = ?, default_monthly_rent = ?,
+                       default_daily_rate = ?, default_proration_rate = ?
+                WHERE id = ? AND owner_id = ?
+                """, request.name().trim(), request.address(), request.defaultMonthlyRent(),
+                request.defaultDailyRate(), request.defaultProrationRate(), hostelId, ownerId(auth));
+        if (updated == 0) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Hostel not found");
+        return jdbc.queryForMap("""
+                SELECT id, name, address, currency, time_zone AS "timeZone",
+                       default_monthly_rent AS "defaultMonthlyRent",
+                       default_daily_rate AS "defaultDailyRate",
+                       default_proration_rate AS "defaultProrationRate"
+                FROM hostels WHERE id = ?
+                """, hostelId);
+    }
 
     @PostMapping("/hostels")
     @ResponseStatus(HttpStatus.CREATED)
@@ -49,7 +69,7 @@ public class HostelController extends ApiSupport {
                 INSERT INTO hostels (owner_id, name, address, currency, time_zone, default_monthly_rent, default_daily_rate)
                 VALUES (?, ?, ?, 'INR', 'Asia/Kolkata', ?, ?)
                 RETURNING id, name, address, currency, time_zone AS "timeZone",
-                          default_monthly_rent AS "defaultMonthlyRent", default_daily_rate AS "defaultDailyRate"
+                          default_monthly_rent AS "defaultMonthlyRent", default_daily_rate AS "defaultDailyRate", default_proration_rate AS "defaultProrationRate"
                 """, ownerId(auth), request.name().trim(), request.address(),
                 request.defaultMonthlyRent(), request.defaultDailyRate());
     }
