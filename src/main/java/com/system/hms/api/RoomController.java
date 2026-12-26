@@ -22,10 +22,13 @@ import com.system.hms.api.dto.*;
 @RequestMapping("/api/v1")
 public class RoomController extends ApiSupport {
     private final JdbcTemplate jdbc;
+    private final com.system.hms.rent.RentTermsWriter rentTermsWriter;
 
-    public RoomController(JdbcTemplate jdbc, HostelAccess hostelAccess) {
+    public RoomController(JdbcTemplate jdbc, HostelAccess hostelAccess,
+                          com.system.hms.rent.RentTermsWriter rentTermsWriter) {
         super(hostelAccess);
         this.jdbc = jdbc;
+        this.rentTermsWriter = rentTermsWriter;
     }
 
     @GetMapping("/rooms")
@@ -243,20 +246,13 @@ public class RoomController extends ApiSupport {
                     JOIN residents r ON r.id = a.resident_id
                     JOIN resident_rent_terms t ON t.resident_id = r.id AND t.effective_to IS NULL
                     WHERE b.room_id = ? AND b.hostel_id = ? AND a.ended_on IS NULL
-                      AND r.status = 'ACTIVE'
+                      AND r.status = 'ACTIVE' AND t.billing_mode <> 'DAILY'
                     """, roomId, hostelId);
             for (Map<String, Object> resident : residents) {
                 int cycleDay = ((Number) resident.get("cycle_day")).intValue();
                 LocalDate from = nextCycleBoundary(today, cycleDay);
-                jdbc.update("UPDATE resident_rent_terms SET effective_to = ? WHERE id = ?",
-                        from.minusDays(1), resident.get("terms_id"));
-                jdbc.update("""
-                        INSERT INTO resident_rent_terms
-                          (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from)
-                        VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """, hostelId, resident.get("id"), request.monthlyRent(),
-                        com.system.hms.rent.Proration.derivedRate(request.monthlyRent()),
-                        resident.get("billing_method"), cycleDay, from);
+                rentTermsWriter.scheduleNewRent(hostelId, (UUID) resident.get("id"), from,
+                        request.monthlyRent(), (String) resident.get("billing_method"), cycleDay);
             }
         }
         return updated.get(0);

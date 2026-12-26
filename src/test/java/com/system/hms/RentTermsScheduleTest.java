@@ -1,0 +1,85 @@
+package com.system.hms;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Two rent changes can land on the same next-cycle date - a room change, then
+ * the room's rates applied to its residents. The second replaces the first
+ * rather than colliding with it.
+ */
+class RentTermsScheduleTest extends ApiTestSupport {
+
+    @Test
+    @DisplayName("a room change then a room-rate change on the same boundary both succeed")
+    void twoChangesSameBoundary() {
+        String token = provisionOwner("sched-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        UUID roomA = createRoom(token, hostel, "A-1", 1);
+        UUID roomB = createRoom(token, hostel, "B-1", 1);
+        List<Map<String, Object>> beds = beds(token, hostel);
+        UUID bedA = beds.stream().filter(b -> roomA.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+        UUID bedB = beds.stream().filter(b -> roomB.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+
+        UUID resident = checkIn(token, hostel, "Mover", uniquePhone("51"), bedA, 5000);
+
+        Res moved = post("/api/v1/residents/" + resident + "/room-changes",
+                Map.of("bedId", bedB.toString(), "newMonthlyRent", 7500), token, hostel);
+        assertThat(moved.status).as("body: %s", moved.body).isEqualTo(200);
+
+        Map<String, Object> rates = new HashMap<>();
+        rates.put("monthlyRent", 8000);
+        rates.put("dailyRate", 300);
+        rates.put("applyToResidents", true);
+        Res applied = patch("/api/v1/rooms/" + roomB + "/rates", rates, token, hostel);
+        assertThat(applied.status).as("second change on the same boundary: %s", applied.body).isEqualTo(200);
+
+        Res profile = get("/api/v1/residents/" + resident, token, hostel);
+        assertThat(new BigDecimal(profile.body.get("monthlyRent").toString()))
+                .as("the later change wins").isEqualByComparingTo("8000");
+    }
+
+    @Test
+    @DisplayName("a daily stay is left alone when the room's monthly rent is applied")
+    void dailyStayUntouched() {
+        String token = provisionOwner("sched2-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        UUID room = createRoom(token, hostel, "D-1", 1);
+        UUID bed = beds(token, hostel).stream()
+                .filter(b -> room.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Daily One");
+        body.put("phoneNumber", uniquePhone("52"));
+        body.put("joinedOn", java.time.LocalDate.now().toString());
+        body.put("billingMethod", "JOINING_DATE");
+        body.put("billingMode", "DAILY");
+        body.put("stayDays", 4);
+        body.put("dailyRate", 250);
+        body.put("bedId", bed.toString());
+        Res created = post("/api/v1/residents", body, token, hostel);
+        assertThat(created.status).as("body: %s", created.body).isEqualTo(201);
+
+        Map<String, Object> rates = new HashMap<>();
+        rates.put("monthlyRent", 9000);
+        rates.put("dailyRate", 300);
+        rates.put("applyToResidents", true);
+        Res applied = patch("/api/v1/rooms/" + room + "/rates", rates, token, hostel);
+        assertThat(applied.status).isEqualTo(200);
+
+        Res profile = get("/api/v1/residents/" + created.body.get("id"), token, hostel);
+        assertThat(new BigDecimal(profile.body.get("dailyRate").toString()))
+                .as("a day rate is untouched by a monthly rent change").isEqualByComparingTo("250");
+    }
+}

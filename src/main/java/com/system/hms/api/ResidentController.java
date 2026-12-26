@@ -30,11 +30,14 @@ import com.system.hms.api.dto.*;
 public class ResidentController extends ApiSupport {
     private final JdbcTemplate jdbc;
     private final RentRecordService rentRecordService;
+    private final com.system.hms.rent.RentTermsWriter rentTermsWriter;
 
-    public ResidentController(JdbcTemplate jdbc, RentRecordService rentRecordService, HostelAccess hostelAccess) {
+    public ResidentController(JdbcTemplate jdbc, RentRecordService rentRecordService, HostelAccess hostelAccess,
+                              com.system.hms.rent.RentTermsWriter rentTermsWriter) {
         super(hostelAccess);
         this.jdbc = jdbc;
         this.rentRecordService = rentRecordService;
+        this.rentTermsWriter = rentTermsWriter;
     }
 
     @GetMapping("/residents")
@@ -446,15 +449,8 @@ public class ResidentController extends ApiSupport {
                     """, residentId, hostelId);
             int cycleDay = ((Number) terms.get("cycle_day")).intValue();
             LocalDate from = nextCycleBoundary(today, cycleDay);
-            jdbc.update("UPDATE resident_rent_terms SET effective_to = ? WHERE id = ?",
-                    from.minusDays(1), terms.get("id"));
-            jdbc.update("""
-                    INSERT INTO resident_rent_terms
-                      (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                    """, hostelId, residentId, request.newMonthlyRent(),
-                    com.system.hms.rent.Proration.derivedRate(request.newMonthlyRent()),
-                    terms.get("billing_method"), cycleDay, from);
+            rentTermsWriter.scheduleNewRent(hostelId, residentId, from, request.newMonthlyRent(),
+                    (String) terms.get("billing_method"), cycleDay);
         }
 
         return jdbc.queryForMap("""
