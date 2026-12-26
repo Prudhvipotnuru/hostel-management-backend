@@ -262,6 +262,13 @@ public class RentRecordService {
     @Transactional
     public Map<String, Object> splitCycleAtMove(UUID hostelId, UUID residentId, LocalDate moveOn,
                                                 BigDecimal newMonthlyRent, UUID newTermsId) {
+        return splitCycleAtMove(hostelId, residentId, moveOn, newMonthlyRent, newTermsId, null);
+    }
+
+    /** newDailyRate, when given, is the per-day rate the owner rounded to for the new part. */
+    public Map<String, Object> splitCycleAtMove(UUID hostelId, UUID residentId, LocalDate moveOn,
+                                                BigDecimal newMonthlyRent, UUID newTermsId,
+                                                BigDecimal newDailyRate) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT r.id, r.period_start::text AS "from", r.period_end::text AS "to",
                        r.due_date::text AS due, r.amount, t.monthly_rent, r.rent_terms_id
@@ -284,7 +291,9 @@ public class RentRecordService {
 
         if (oldDays <= 0) {
             // the cycle started today - the whole period is at the new rent
-            BigDecimal amount = Proration.amount(newMonthlyRent, null, totalDays);
+            BigDecimal amount = newDailyRate != null
+                    ? newDailyRate.multiply(BigDecimal.valueOf(totalDays)).setScale(2, RoundingMode.HALF_UP)
+                    : Proration.amount(newMonthlyRent, null, totalDays);
             jdbc.update("UPDATE rent_records SET amount = ?, rent_terms_id = ?, calculation_details = calculation_details || ?::jsonb WHERE id = ?",
                     amount, newTermsId,
                     "{\"reratedOnMove\": true, \"wasCharged\": " + was.toPlainString() + "}", row.get("id"));
@@ -292,7 +301,9 @@ public class RentRecordService {
         }
 
         BigDecimal oldAmount = Proration.amount(oldMonthly, null, oldDays);
-        BigDecimal newAmount = Proration.amount(newMonthlyRent, null, newDays);
+        BigDecimal newAmount = newDailyRate != null
+                ? newDailyRate.multiply(BigDecimal.valueOf(newDays)).setScale(2, RoundingMode.HALF_UP)
+                : Proration.amount(newMonthlyRent, null, newDays);
         jdbc.update("""
                 UPDATE rent_records
                 SET amount = ?, period_end = ?, calculation_details = calculation_details || ?::jsonb

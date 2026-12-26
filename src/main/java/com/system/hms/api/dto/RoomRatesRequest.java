@@ -12,5 +12,7 @@ public record RoomRatesRequest(@DecimalMin("0.00") BigDecimal monthlyRent,
                                @DecimalMin("0.00") BigDecimal dailyRate,
                                Boolean applyToResidents,
                                // NEXT_CYCLE (default) or SPLIT - the same choice a room move offers
-                               String rentChange) {
+                               String rentChange,
+                               // the per-day rate the owner rounded to, for the new part of a split
+                               java.math.BigDecimal prorationRate) {
 }

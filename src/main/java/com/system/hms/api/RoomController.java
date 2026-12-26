@@ -63,6 +63,30 @@ public class RoomController extends ApiSupport {
         return pageOf(rows, total == null ? 0 : total, page, limit);
     }
 
+    @GetMapping("/rooms/{roomId}")
+    public Map<String, Object> oneRoom(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                       @PathVariable UUID roomId) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT ro.id, ro.room_number AS "roomNumber", ro.floor_label AS "floorLabel",
+                       ro.note, ro.monthly_rent AS "monthlyRent", ro.daily_rate AS "dailyRate",
+                       ro.proration_rate AS "prorationRate",
+                       ro.archived_at IS NOT NULL AS "archived",
+                       count(b.id) AS "bedCount",
+                       count(a.id) FILTER (WHERE a.id IS NOT NULL) AS "occupiedBeds",
+                       count(b.id) FILTER (WHERE b.status = 'AVAILABLE' AND a.id IS NULL) AS "availableBeds",
+                       EXISTS (SELECT 1 FROM bed_allocations a2 JOIN beds b2 ON b2.id = a2.bed_id
+                               WHERE b2.room_id = ro.id) AS "hadResidents"
+                FROM rooms ro
+                LEFT JOIN beds b ON b.room_id = ro.id AND b.status <> 'INACTIVE'
+                LEFT JOIN bed_allocations a ON a.bed_id = b.id AND a.ended_on IS NULL
+                WHERE ro.id = ? AND ro.hostel_id = ?
+                GROUP BY ro.id
+                """, roomId, hostelId);
+        if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Room not found");
+        return rows.get(0);
+    }
+
     @PostMapping("/rooms")
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
@@ -259,7 +283,7 @@ public class RoomController extends ApiSupport {
                         request.monthlyRent(), (String) resident.get("billing_method"), cycleDay);
                 if (split) {
                     rentRecordService.splitCycleAtMove(hostelId, (UUID) resident.get("id"), today,
-                            request.monthlyRent(), termsId);
+                            request.monthlyRent(), termsId, request.prorationRate());
                 }
             }
         }

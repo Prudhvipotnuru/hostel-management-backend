@@ -50,6 +50,46 @@ class RentTermsScheduleTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("a rounded per-day rate is used for the new part of the split")
+    void splitUsesTheRoundedRate() {
+        String token = provisionOwner("sched4-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        UUID room = createRoom(token, hostel, "S-2", 1);
+        List<Map<String, Object>> beds = beds(token, hostel);
+        UUID bed = beds.stream().filter(b -> room.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Rounded");
+        body.put("phoneNumber", uniquePhone("85"));
+        body.put("joinedOn", today.minusDays(10).toString());
+        body.put("billingMethod", "JOINING_DATE");
+        body.put("monthlyRent", 6000);
+        body.put("bedId", bed.toString());
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        Map<String, Object> rates = new HashMap<>();
+        rates.put("monthlyRent", 9000);
+        rates.put("dailyRate", 300);
+        rates.put("applyToResidents", true);
+        rates.put("rentChange", "SPLIT");
+        rates.put("prorationRate", 350);   // rounded up from 9000/30 = 300
+        Res applied = patch("/api/v1/rooms/" + room + "/rates", rates, token, hostel);
+        assertThat(applied.status).as("body: %s", applied.body).isEqualTo(200);
+
+        List<Map<String, Object>> cycles = getList("/api/v1/rent-records", token, hostel).stream()
+                .filter(r -> resident.toString().equals(String.valueOf(r.get("residentId"))))
+                .filter(r -> "CYCLE_RENT".equals(String.valueOf(r.get("recordType"))))
+                .sorted((a, b) -> String.valueOf(a.get("periodStart")).compareTo(String.valueOf(b.get("periodStart"))))
+                .toList();
+        assertThat(cycles).hasSize(2);
+        assertThat(new BigDecimal(cycles.get(0).get("amount").toString())).isEqualByComparingTo("2000");
+        assertThat(new BigDecimal(cycles.get(1).get("amount").toString()))
+                .as("21 days x 350").isEqualByComparingTo("7350");
+    }
+
+    @Test
     @DisplayName("applying a room's rent from today splits every resident's current cycle")
     void splitFromToday() {
         String token = provisionOwner("sched3-" + UUID.randomUUID() + "@test.local");
