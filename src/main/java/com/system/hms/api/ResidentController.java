@@ -275,6 +275,35 @@ public class ResidentController extends ApiSupport {
                 stayDays, stayDays == null ? null : stayDays / 30);
     }
 
+    /**
+     * Remove a resident created by mistake. Only while nothing financial has
+     * happened - once a payment or a deposit exists the record of it must stay,
+     * and checking him out is the right answer.
+     */
+    @DeleteMapping("/residents/{residentId}")
+    @Transactional
+    public Map<String, Object> deleteResident(Authentication auth,
+                                              @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                              @PathVariable UUID residentId) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        requireResident(hostelId, residentId, false);
+
+        Integer money = jdbc.queryForObject("""
+                SELECT (SELECT count(*) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?)
+                     + (SELECT count(*) FROM security_deposit_transactions WHERE resident_id = ? AND hostel_id = ?)
+                """, Integer.class, residentId, hostelId, residentId, hostelId);
+        if (money != null && money > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "This resident has payments or deposits recorded - check him out instead");
+        }
+
+        jdbc.update("DELETE FROM rent_records WHERE resident_id = ? AND hostel_id = ?", residentId, hostelId);
+        jdbc.update("DELETE FROM bed_allocations WHERE resident_id = ? AND hostel_id = ?", residentId, hostelId);
+        jdbc.update("DELETE FROM resident_rent_terms WHERE resident_id = ? AND hostel_id = ?", residentId, hostelId);
+        jdbc.update("DELETE FROM residents WHERE id = ? AND hostel_id = ?", residentId, hostelId);
+        return Map.of("residentId", residentId, "deleted", true);
+    }
+
     @PatchMapping("/residents/{residentId}")
     @Transactional
     public Map<String, Object> updateResident(Authentication auth,
