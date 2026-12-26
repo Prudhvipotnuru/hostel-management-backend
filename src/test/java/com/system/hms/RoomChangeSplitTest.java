@@ -69,6 +69,41 @@ class RoomChangeSplitTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("a split on the day the cycle started re-rates it instead of failing")
+    void splitOnTheDayItStarted() {
+        String token = provisionOwner("spl3-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        UUID roomA = createRoom(token, hostel, "A-3", 1);
+        UUID roomB = createRoom(token, hostel, "B-3", 1);
+        List<Map<String, Object>> beds = beds(token, hostel);
+        UUID bedA = beds.stream().filter(b -> roomA.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+        UUID bedB = beds.stream().filter(b -> roomB.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Same Day");
+        body.put("phoneNumber", uniquePhone("73"));
+        body.put("joinedOn", today.toString());
+        body.put("billingMethod", "JOINING_DATE");
+        body.put("monthlyRent", 6000);
+        body.put("bedId", bedA.toString());
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        Map<String, Object> move = new HashMap<>();
+        move.put("bedId", bedB.toString());
+        move.put("newMonthlyRent", 9000);
+        move.put("rentChange", "SPLIT");
+        Res res = post("/api/v1/residents/" + resident + "/room-changes", move, token, hostel);
+        assertThat(res.status).as("body: %s", res.body).isEqualTo(200);
+
+        List<Map<String, Object>> after = cycles(token, hostel, resident);
+        assertThat(after).as("one cycle, re-rated - not an empty half").hasSize(1);
+        assertThat(new BigDecimal(after.get(0).get("amount").toString()))
+                .as("the whole period at the new rent").isEqualByComparingTo("9300");
+    }
+
+    @Test
     @DisplayName("without SPLIT the current cycle is untouched")
     void defaultWaitsForTheCycle() {
         String token = provisionOwner("spl2-" + UUID.randomUUID() + "@test.local");

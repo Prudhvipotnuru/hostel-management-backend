@@ -27,9 +27,32 @@ public class RentTermsWriter {
 
     public UUID scheduleNewRent(UUID hostelId, UUID residentId, LocalDate from,
                                 BigDecimal monthlyRent, String billingMethod, int cycleDay) {
-        // a term dated from `from` onwards has not been billed yet - replace it
-        jdbc.update("DELETE FROM resident_rent_terms WHERE resident_id = ? AND hostel_id = ? AND effective_from >= ?",
-                residentId, hostelId, from);
+        // a term that has not started yet is re-dated rather than replaced: a
+        // billed record may point at it (a cycle that began today), and deleting
+        // it would break that reference
+        java.util.List<UUID> upcoming = jdbc.queryForList("""
+                SELECT id FROM resident_rent_terms
+                WHERE resident_id = ? AND hostel_id = ? AND effective_from >= ?
+                ORDER BY effective_from LIMIT 1
+                """, UUID.class, residentId, hostelId, from);
+
+        if (!upcoming.isEmpty()) {
+            UUID id = upcoming.get(0);
+            jdbc.update("""
+                    UPDATE resident_rent_terms
+                    SET monthly_rent = ?, daily_rate = ?, billing_method = ?, cycle_day = ?,
+                        effective_from = ?, effective_to = NULL
+                    WHERE id = ?
+                    """, monthlyRent, Proration.derivedRate(monthlyRent), billingMethod, cycleDay, from, id);
+            // anything still open before `from` ends the day before it starts
+            jdbc.update("""
+                    UPDATE resident_rent_terms SET effective_to = ?
+                    WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
+                      AND id <> ? AND effective_from < ?
+                    """, from.minusDays(1), residentId, hostelId, id, from);
+            return id;
+        }
+
         jdbc.update("UPDATE resident_rent_terms SET effective_to = ? WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL",
                 from.minusDays(1), residentId, hostelId);
         return jdbc.queryForObject("""
