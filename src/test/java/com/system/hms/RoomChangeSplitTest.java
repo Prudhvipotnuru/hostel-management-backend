@@ -104,6 +104,60 @@ class RoomChangeSplitTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("a resident on a prorated first period is split too")
+    void splitsAProration() {
+        String token = provisionOwner("spl4-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        UUID roomA = createRoom(token, hostel, "A-4", 1);
+        UUID roomB = createRoom(token, hostel, "B-4", 1);
+        List<Map<String, Object>> beds = beds(token, hostel);
+        UUID bedA = beds.stream().filter(b -> roomA.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+        UUID bedB = beds.stream().filter(b -> roomB.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+
+        // joined 10 days ago, billed to the 1st of the month: a PRORATION record covers today
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Prorated");
+        body.put("phoneNumber", uniquePhone("74"));
+        body.put("joinedOn", today.minusDays(10).toString());
+        body.put("billingMethod", "FIRST_OF_MONTH");
+        body.put("monthlyRent", 6000);
+        body.put("bedId", bedA.toString());
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        List<Map<String, Object>> before = getList("/api/v1/rent-records", token, hostel).stream()
+                .filter(r -> resident.toString().equals(String.valueOf(r.get("residentId"))))
+                .filter(r -> "PRORATION".equals(String.valueOf(r.get("recordType"))))
+                .toList();
+        assertThat(before).as("one prorated period").hasSize(1);
+
+        Map<String, Object> move = new HashMap<>();
+        move.put("bedId", bedB.toString());
+        move.put("newMonthlyRent", 9000);
+        move.put("rentChange", "SPLIT");
+        Res res = post("/api/v1/residents/" + resident + "/room-changes", move, token, hostel);
+        assertThat(res.status).as("body: %s", res.body).isEqualTo(200);
+
+        List<Map<String, Object>> after = getList("/api/v1/rent-records", token, hostel).stream()
+                .filter(r -> resident.toString().equals(String.valueOf(r.get("residentId"))))
+                .filter(r -> !"CYCLE_RENT".equals(String.valueOf(r.get("recordType"))) || r.get("periodStart").toString().compareTo(today.toString()) <= 0)
+                .toList();
+        java.math.BigDecimal oldPart = after.stream()
+                .filter(r -> r.get("periodEnd").toString().startsWith(today.toString()))
+                .map(r -> new BigDecimal(String.valueOf(r.get("amount"))))
+                .findFirst().orElse(null);
+        java.math.BigDecimal newPart = after.stream()
+                .filter(r -> r.get("periodStart").toString().startsWith(today.toString()))
+                .map(r -> new BigDecimal(String.valueOf(r.get("amount"))))
+                .findFirst().orElse(null);
+        assertThat(oldPart).as("10 days at 6000/30").isNotNull();
+        assertThat(oldPart).isEqualByComparingTo("2000");
+        assertThat(newPart).as("the rest of the period at the new rent").isNotNull();
+        assertThat(newPart).isEqualByComparingTo("1800");
+    }
+
+    @Test
     @DisplayName("without SPLIT the current cycle is untouched")
     void defaultWaitsForTheCycle() {
         String token = provisionOwner("spl2-" + UUID.randomUUID() + "@test.local");

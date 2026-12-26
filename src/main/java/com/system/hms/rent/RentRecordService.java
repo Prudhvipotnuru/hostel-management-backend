@@ -210,7 +210,8 @@ public class RentRecordService {
                 SELECT r.id, r.period_start::text AS "from", r.period_end::text AS "to",
                        r.amount, t.monthly_rent
                 FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
-                WHERE r.resident_id = ? AND r.hostel_id = ? AND r.record_type = 'CYCLE_RENT'
+                WHERE r.resident_id = ? AND r.hostel_id = ?
+                  AND r.record_type IN ('CYCLE_RENT', 'PRORATION')
                   AND r.period_start <= ? AND r.period_end > ?
                 ORDER BY r.period_start DESC LIMIT 1
                 """, residentId, hostelId, checkoutOn, checkoutOn);
@@ -271,9 +272,11 @@ public class RentRecordService {
                                                 BigDecimal newDailyRate) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT r.id, r.period_start::text AS "from", r.period_end::text AS "to",
-                       r.due_date::text AS due, r.amount, t.monthly_rent, r.rent_terms_id
+                       r.due_date::text AS due, r.amount, t.monthly_rent, r.rent_terms_id,
+                       r.record_type AS "type"
                 FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
-                WHERE r.resident_id = ? AND r.hostel_id = ? AND r.record_type = 'CYCLE_RENT'
+                WHERE r.resident_id = ? AND r.hostel_id = ?
+                  AND r.record_type IN ('CYCLE_RENT', 'PRORATION')
                   AND r.period_start <= ? AND r.period_end > ?
                 ORDER BY r.period_start DESC LIMIT 1
                 """, residentId, hostelId, moveOn, moveOn);
@@ -311,7 +314,8 @@ public class RentRecordService {
                 """, oldAmount, moveOn,
                 "{\"splitOnMove\": true, \"days\": " + oldDays + ", \"wasCharged\": " + was.toPlainString() + "}",
                 row.get("id"));
-        insertRecord(hostelId, residentId, newTermsId, moveOn, to, moveOn, newAmount, "CYCLE_RENT",
+        String type = row.get("type") == null ? "CYCLE_RENT" : String.valueOf(row.get("type"));
+        insertRecord(hostelId, residentId, newTermsId, moveOn, to, moveOn, newAmount, type,
                 Map.of("splitOnMove", true, "days", newDays, "monthlyRent", newMonthlyRent,
                         "formula", "monthlyRent / 30 * days"));
         return splitResult(oldAmount, oldDays, newDays, was, newAmount);
