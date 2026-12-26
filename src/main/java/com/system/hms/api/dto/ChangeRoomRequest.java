@@ -5,5 +5,7 @@ import jakarta.validation.constraints.NotNull;
 import java.util.UUID;
 
 /** Request body for moving a resident to another bed. */
-public record ChangeRoomRequest(@NotNull UUID bedId, java.math.BigDecimal newMonthlyRent) {
+public record ChangeRoomRequest(@NotNull UUID bedId, java.math.BigDecimal newMonthlyRent,
+                                // NEXT_CYCLE (default) waits for the cycle; SPLIT changes the rate from the move day
+                                String rentChange) {
 }

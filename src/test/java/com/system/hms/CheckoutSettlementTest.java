@@ -1,0 +1,120 @@
+package com.system.hms;
+
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.math.BigDecimal;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** Checking out mid-period charges only the days the resident was actually there. */
+class CheckoutSettlementTest extends ApiTestSupport {
+
+    private Map<String, Object> charge(String token, UUID hostel, UUID resident) {
+        return getList("/api/v1/rent-records", token, hostel).stream()
+                .filter(r -> resident.toString().equals(String.valueOf(r.get("residentId"))))
+                .filter(r -> "CYCLE_RENT".equals(String.valueOf(r.get("recordType")))
+                        || "PRORATION".equals(String.valueOf(r.get("recordType"))))
+                .findFirst().orElseThrow(() -> new AssertionError("no charge"));
+    }
+
+    @Test
+    @DisplayName("a monthly cycle is cut at the checkout date")
+    void monthlyMidCycle() {
+        String token = provisionOwner("set-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Leaver");
+        body.put("phoneNumber", uniquePhone("61"));
+        body.put("joinedOn", "2025-12-01");
+        body.put("billingMethod", "FIRST_OF_MONTH");
+        body.put("monthlyRent", 6000);
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        assertThat(new BigDecimal(charge(token, hostel, resident).get("amount").toString()))
+                .as("full cycle before checkout").isEqualByComparingTo("6000");
+
+        Res out = post("/api/v1/residents/" + resident + "/checkouts",
+                Map.of("checkedOutOn", "2025-12-11"), token, hostel);
+        assertThat(out.status).as("body: %s", out.body).isEqualTo(200);
+
+        Map<String, Object> after = charge(token, hostel, resident);
+        assertThat(new BigDecimal(after.get("amount").toString()))
+                .as("10 of 30 days = 2000").isEqualByComparingTo("2000");
+        assertThat(String.valueOf(after.get("periodEnd"))).startsWith("2025-12-11");
+        Map<?, ?> settlement = (Map<?, ?>) out.body.get("settlement");
+        assertThat(settlement.get("settled")).isEqualTo(true);
+        assertThat(new BigDecimal(String.valueOf(settlement.get("difference")))).isEqualByComparingTo("4000");
+    }
+
+    @Test
+    @DisplayName("checking out on the cycle start leaves the bill alone")
+    void monthlyOnBoundary() {
+        String token = provisionOwner("set2-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Boundary");
+        body.put("phoneNumber", uniquePhone("62"));
+        body.put("joinedOn", "2025-12-01");
+        body.put("billingMethod", "FIRST_OF_MONTH");
+        body.put("monthlyRent", 6000);
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        Res out = post("/api/v1/residents/" + resident + "/checkouts",
+                Map.of("checkedOutOn", "2026-01-01"), token, hostel);
+        assertThat(out.status).isEqualTo(200);
+        assertThat(new BigDecimal(charge(token, hostel, resident).get("amount").toString()))
+                .isEqualByComparingTo("6000");
+    }
+
+    @Test
+    @DisplayName("a daily stay is charged the days he stayed, not the days he booked")
+    void dailyLeavesEarly() {
+        String token = provisionOwner("set3-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Daily Leaver");
+        body.put("phoneNumber", uniquePhone("63"));
+        body.put("joinedOn", "2025-12-20");
+        body.put("billingMethod", "JOINING_DATE");
+        body.put("billingMode", "DAILY");
+        body.put("stayDays", 5);
+        body.put("dailyRate", 250);
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        assertThat(new BigDecimal(charge(token, hostel, resident).get("amount").toString()))
+                .as("5 days booked").isEqualByComparingTo("1250");
+
+        Res out = post("/api/v1/residents/" + resident + "/checkouts",
+                Map.of("checkedOutOn", "2025-12-23"), token, hostel);
+        assertThat(out.status).as("body: %s", out.body).isEqualTo(200);
+
+        assertThat(new BigDecimal(charge(token, hostel, resident).get("amount").toString()))
+                .as("3 days stayed = 750").isEqualByComparingTo("750");
+    }
+
+    @Test
+    @DisplayName("a daily stay that runs over is charged for the extra days")
+    void dailyStaysLonger() {
+        String token = provisionOwner("set4-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Daily Stayer");
+        body.put("phoneNumber", uniquePhone("64"));
+        body.put("joinedOn", "2025-12-20");
+        body.put("billingMethod", "JOINING_DATE");
+        body.put("billingMode", "DAILY");
+        body.put("stayDays", 3);
+        body.put("dailyRate", 250);
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        post("/api/v1/residents/" + resident + "/checkouts", Map.of("checkedOutOn", "2025-12-26"), token, hostel);
+
+        assertThat(new BigDecimal(charge(token, hostel, resident).get("amount").toString()))
+                .as("6 days stayed = 1500").isEqualByComparingTo("1500");
+    }
+}
