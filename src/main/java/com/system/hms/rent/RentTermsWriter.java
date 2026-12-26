@@ -25,18 +25,18 @@ public class RentTermsWriter {
         this.jdbc = jdbc;
     }
 
-    public void scheduleNewRent(UUID hostelId, UUID residentId, LocalDate from,
+    public UUID scheduleNewRent(UUID hostelId, UUID residentId, LocalDate from,
                                 BigDecimal monthlyRent, String billingMethod, int cycleDay) {
         // a term dated from `from` onwards has not been billed yet - replace it
         jdbc.update("DELETE FROM resident_rent_terms WHERE resident_id = ? AND hostel_id = ? AND effective_from >= ?",
                 residentId, hostelId, from);
         jdbc.update("UPDATE resident_rent_terms SET effective_to = ? WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL",
                 from.minusDays(1), residentId, hostelId);
-        jdbc.update("""
+        return jdbc.queryForObject("""
                 INSERT INTO resident_rent_terms
                   (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, hostelId, residentId, monthlyRent, Proration.derivedRate(monthlyRent),
+                VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
+                """, UUID.class, hostelId, residentId, monthlyRent, Proration.derivedRate(monthlyRent),
                 billingMethod, cycleDay, from);
     }
 }

@@ -10,6 +10,7 @@ import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -152,6 +153,169 @@ public class RentRecordService {
         insertRecord(hostelId, residentId, termsId, from, from.plusDays(days), from, amount,
                 "PRORATION", Map.of("billingMode", "DAILY", "days", days, "dailyRate", dailyRate,
                         "formula", "days * dailyRate"));
+    }
+
+    // ---- checkout settlement -------------------------------------------------
+
+    /**
+     * Checking out mid-period charges only the days the resident was actually
+     * there. A monthly cycle that runs to the 1st becomes "the 1st to the day he
+     * left"; a daily stay becomes the days he stayed, not the days he booked.
+     * Whatever he already paid stays paid, so a shorter stay leaves a credit.
+     *
+     * @return what was settled, or settled=false when there was nothing to cut
+     */
+    @Transactional
+    public Map<String, Object> settleAtCheckout(UUID hostelId, UUID residentId, LocalDate checkoutOn) {
+        String mode = jdbc.queryForObject("""
+                SELECT billing_mode FROM resident_rent_terms
+                WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
+                ORDER BY effective_from DESC LIMIT 1
+                """, String.class, residentId, hostelId);
+        if ("DAILY".equals(mode)) return settleDailyStay(hostelId, residentId, checkoutOn);
+        return settleMonthlyCycle(hostelId, residentId, checkoutOn);
+    }
+
+    private Map<String, Object> settleDailyStay(UUID hostelId, UUID residentId, LocalDate checkoutOn) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT r.id AS record_id, r.period_start::text AS "from", r.period_end::text AS "to",
+                       r.amount, t.daily_rate
+                FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
+                WHERE r.resident_id = ? AND r.hostel_id = ? AND r.record_type = 'PRORATION'
+                ORDER BY r.period_start LIMIT 1
+                """, residentId, hostelId);
+        if (rows.isEmpty()) return Map.of("settled", false);
+        Map<String, Object> row = rows.get(0);
+        LocalDate joined = LocalDate.parse(String.valueOf(row.get("from")));
+        long days = Math.max(1, ChronoUnit.DAYS.between(joined, checkoutOn));
+        BigDecimal rate = new BigDecimal(String.valueOf(row.get("daily_rate")));
+        BigDecimal amount = rate.multiply(BigDecimal.valueOf(days)).setScale(2, RoundingMode.HALF_UP);
+        BigDecimal was = new BigDecimal(String.valueOf(row.get("amount")));
+        if (amount.compareTo(was) == 0) return Map.of("settled", false);
+
+        jdbc.update("""
+                UPDATE rent_records
+                SET amount = ?, period_end = ?, due_date = LEAST(due_date, ?),
+                    calculation_details = calculation_details || ?::jsonb
+                WHERE id = ?
+                """, amount, checkoutOn, checkoutOn,
+                "{\"settledAtCheckout\": true, \"daysStayed\": " + days
+                        + ", \"wasCharged\": " + was.toPlainString() + "}",
+                row.get("record_id"));
+        return settlement("DAILY", days, was, amount);
+    }
+
+    private Map<String, Object> settleMonthlyCycle(UUID hostelId, UUID residentId, LocalDate checkoutOn) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT r.id, r.period_start::text AS "from", r.period_end::text AS "to",
+                       r.amount, t.monthly_rent
+                FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
+                WHERE r.resident_id = ? AND r.hostel_id = ? AND r.record_type = 'CYCLE_RENT'
+                  AND r.period_start <= ? AND r.period_end > ?
+                ORDER BY r.period_start DESC LIMIT 1
+                """, residentId, hostelId, checkoutOn, checkoutOn);
+        if (rows.isEmpty()) return Map.of("settled", false);
+        Map<String, Object> row = rows.get(0);
+        LocalDate from = LocalDate.parse(String.valueOf(row.get("from")));
+        long days = ChronoUnit.DAYS.between(from, checkoutOn);
+        if (days <= 0) return Map.of("settled", false);
+        BigDecimal monthly = new BigDecimal(String.valueOf(row.get("monthly_rent")));
+        BigDecimal amount = Proration.amount(monthly, null, days);
+        BigDecimal was = new BigDecimal(String.valueOf(row.get("amount")));
+        if (amount.compareTo(was) == 0) return Map.of("settled", false);
+
+        jdbc.update("""
+                UPDATE rent_records
+                SET amount = ?, period_end = ?, due_date = LEAST(due_date, ?),
+                    calculation_details = calculation_details || ?::jsonb
+                WHERE id = ?
+                """, amount, checkoutOn, checkoutOn,
+                "{\"settledAtCheckout\": true, \"daysStayed\": " + days
+                        + ", \"wasCharged\": " + was.toPlainString() + "}",
+                row.get("id"));
+        return settlement("MONTHLY", days, was, amount);
+    }
+
+    private String mode(String value) {
+        return value;
+    }
+
+    private Map<String, Object> settlement(String mode, long days, BigDecimal was, BigDecimal now) {
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("settled", true);
+        out.put("billingMode", mode);
+        out.put("daysStayed", days);
+        out.put("wasCharged", was);
+        out.put("nowCharged", now);
+        out.put("difference", was.subtract(now));
+        return out;
+    }
+
+    // ---- splitting the current cycle on a room move -------------------------
+
+    /**
+     * A resident who moves rooms mid-cycle on a different rent pays the old rent
+     * for the days before the move and the new one after. The cycle record that
+     * is already billed is cut at the move date and the second half is raised at
+     * the new rent.
+     */
+    @Transactional
+    public Map<String, Object> splitCycleAtMove(UUID hostelId, UUID residentId, LocalDate moveOn,
+                                                BigDecimal newMonthlyRent, UUID newTermsId) {
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT r.id, r.period_start::text AS "from", r.period_end::text AS "to",
+                       r.due_date::text AS due, r.amount, t.monthly_rent, r.rent_terms_id
+                FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
+                WHERE r.resident_id = ? AND r.hostel_id = ? AND r.record_type = 'CYCLE_RENT'
+                  AND r.period_start <= ? AND r.period_end > ?
+                ORDER BY r.period_start DESC LIMIT 1
+                """, residentId, hostelId, moveOn, moveOn);
+        if (rows.isEmpty()) return Map.of("split", false);
+
+        Map<String, Object> row = rows.get(0);
+        LocalDate from = LocalDate.parse(String.valueOf(row.get("from")));
+        LocalDate to = LocalDate.parse(String.valueOf(row.get("to")));
+        LocalDate due = LocalDate.parse(String.valueOf(row.get("due")));
+        BigDecimal oldMonthly = new BigDecimal(String.valueOf(row.get("monthly_rent")));
+        long totalDays = ChronoUnit.DAYS.between(from, to);
+        long oldDays = ChronoUnit.DAYS.between(from, moveOn);
+        long newDays = totalDays - oldDays;
+        BigDecimal was = new BigDecimal(String.valueOf(row.get("amount")));
+
+        if (oldDays <= 0) {
+            // the cycle started today - the whole period is at the new rent
+            BigDecimal amount = Proration.amount(newMonthlyRent, null, totalDays);
+            jdbc.update("UPDATE rent_records SET amount = ?, rent_terms_id = ?, calculation_details = calculation_details || ?::jsonb WHERE id = ?",
+                    amount, newTermsId,
+                    "{\"reratedOnMove\": true, \"wasCharged\": " + was.toPlainString() + "}", row.get("id"));
+            return splitResult(BigDecimal.ZERO, oldDays, newDays, was, amount);
+        }
+
+        BigDecimal oldAmount = Proration.amount(oldMonthly, null, oldDays);
+        BigDecimal newAmount = Proration.amount(newMonthlyRent, null, newDays);
+        jdbc.update("""
+                UPDATE rent_records
+                SET amount = ?, period_end = ?, calculation_details = calculation_details || ?::jsonb
+                WHERE id = ?
+                """, oldAmount, moveOn,
+                "{\"splitOnMove\": true, \"days\": " + oldDays + ", \"wasCharged\": " + was.toPlainString() + "}",
+                row.get("id"));
+        insertRecord(hostelId, residentId, newTermsId, moveOn, to, moveOn, newAmount, "CYCLE_RENT",
+                Map.of("splitOnMove", true, "days", newDays, "monthlyRent", newMonthlyRent,
+                        "formula", "monthlyRent / 30 * days"));
+        return splitResult(oldAmount, oldDays, newDays, was, newAmount);
+    }
+
+    private Map<String, Object> splitResult(BigDecimal oldAmount, long oldDays, long newDays,
+                                            BigDecimal was, BigDecimal newAmount) {
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("split", true);
+        out.put("oldDays", oldDays);
+        out.put("newDays", newDays);
+        out.put("oldPart", oldAmount);
+        out.put("newPart", newAmount);
+        out.put("wasCharged", was);
+        return out;
     }
 
     private void insertRecord(UUID hostelId, UUID residentId, UUID termsId,
