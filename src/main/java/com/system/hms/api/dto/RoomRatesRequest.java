@@ -10,5 +10,7 @@ import java.math.BigDecimal;
  */
 public record RoomRatesRequest(@DecimalMin("0.00") BigDecimal monthlyRent,
                                @DecimalMin("0.00") BigDecimal dailyRate,
-                               Boolean applyToResidents) {
+                               Boolean applyToResidents,
+                               // NEXT_CYCLE (default) or SPLIT - the same choice a room move offers
+                               String rentChange) {
 }

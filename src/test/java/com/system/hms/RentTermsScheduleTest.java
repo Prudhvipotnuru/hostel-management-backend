@@ -50,6 +50,50 @@ class RentTermsScheduleTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("applying a room's rent from today splits every resident's current cycle")
+    void splitFromToday() {
+        String token = provisionOwner("sched3-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        UUID room = createRoom(token, hostel, "S-1", 2);
+        List<Map<String, Object>> beds = beds(token, hostel);
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+
+        List<UUID> residents = new java.util.ArrayList<>();
+        for (int i = 0; i < 2; i++) {
+            UUID bed = beds.stream().filter(b -> room.toString().equals(String.valueOf(b.get("roomId"))))
+                    .map(b -> UUID.fromString(b.get("id").toString())).toList().get(i);
+            Map<String, Object> body = new HashMap<>();
+            body.put("fullName", "Split " + i);
+            body.put("phoneNumber", uniquePhone("8" + i));
+            body.put("joinedOn", today.minusDays(10).toString());
+            body.put("billingMethod", "JOINING_DATE");
+            body.put("monthlyRent", 6000);
+            body.put("bedId", bed.toString());
+            residents.add(UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString()));
+        }
+
+        Map<String, Object> rates = new HashMap<>();
+        rates.put("monthlyRent", 9000);
+        rates.put("dailyRate", 300);
+        rates.put("applyToResidents", true);
+        rates.put("rentChange", "SPLIT");
+        Res applied = patch("/api/v1/rooms/" + room + "/rates", rates, token, hostel);
+        assertThat(applied.status).as("body: %s", applied.body).isEqualTo(200);
+
+        for (UUID resident : residents) {
+            List<Map<String, Object>> cycles = getList("/api/v1/rent-records", token, hostel).stream()
+                    .filter(r -> resident.toString().equals(String.valueOf(r.get("residentId"))))
+                    .filter(r -> "CYCLE_RENT".equals(String.valueOf(r.get("recordType"))))
+                    .toList();
+            assertThat(cycles).as("each resident's cycle is cut in two").hasSize(2);
+            java.math.BigDecimal total = cycles.stream()
+                    .map(r -> new BigDecimal(String.valueOf(r.get("amount"))))
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            assertThat(total).as("10 days at 6000/30 + 21 at 9000/30").isEqualByComparingTo("8300");
+        }
+    }
+
+    @Test
     @DisplayName("a daily stay is left alone when the room's monthly rent is applied")
     void dailyStayUntouched() {
         String token = provisionOwner("sched2-" + UUID.randomUUID() + "@test.local");

@@ -23,12 +23,15 @@ import com.system.hms.api.dto.*;
 public class RoomController extends ApiSupport {
     private final JdbcTemplate jdbc;
     private final com.system.hms.rent.RentTermsWriter rentTermsWriter;
+    private final com.system.hms.rent.RentRecordService rentRecordService;
 
     public RoomController(JdbcTemplate jdbc, HostelAccess hostelAccess,
-                          com.system.hms.rent.RentTermsWriter rentTermsWriter) {
+                          com.system.hms.rent.RentTermsWriter rentTermsWriter,
+                          com.system.hms.rent.RentRecordService rentRecordService) {
         super(hostelAccess);
         this.jdbc = jdbc;
         this.rentTermsWriter = rentTermsWriter;
+        this.rentRecordService = rentRecordService;
     }
 
     @GetMapping("/rooms")
@@ -234,11 +237,12 @@ public class RoomController extends ApiSupport {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Room not found");
         }
 
-        // The owner asked for the new rent to apply to everyone in this room.
-        // It starts at the next cycle boundary - the current period is already
-        // billed and is never rewritten.
+        // The owner asked for the new rent to apply to everyone in this room -
+        // the same choice a room move offers: wait for the next cycle, or start
+        // today and split the cycle already billed.
         if (Boolean.TRUE.equals(request.applyToResidents()) && request.monthlyRent() != null) {
             LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+            boolean split = "SPLIT".equalsIgnoreCase(request.rentChange() == null ? "" : request.rentChange());
             List<Map<String, Object>> residents = jdbc.queryForList("""
                     SELECT r.id, t.id AS terms_id, t.cycle_day, t.billing_method
                     FROM bed_allocations a
@@ -250,9 +254,13 @@ public class RoomController extends ApiSupport {
                     """, roomId, hostelId);
             for (Map<String, Object> resident : residents) {
                 int cycleDay = ((Number) resident.get("cycle_day")).intValue();
-                LocalDate from = nextCycleBoundary(today, cycleDay);
-                rentTermsWriter.scheduleNewRent(hostelId, (UUID) resident.get("id"), from,
+                LocalDate from = split ? today : nextCycleBoundary(today, cycleDay);
+                UUID termsId = rentTermsWriter.scheduleNewRent(hostelId, (UUID) resident.get("id"), from,
                         request.monthlyRent(), (String) resident.get("billing_method"), cycleDay);
+                if (split) {
+                    rentRecordService.splitCycleAtMove(hostelId, (UUID) resident.get("id"), today,
+                            request.monthlyRent(), termsId);
+                }
             }
         }
         return updated.get(0);
