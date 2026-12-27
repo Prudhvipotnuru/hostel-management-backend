@@ -137,6 +137,52 @@ class RentTermsScheduleTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("the next cycle, already raised at check-in, follows the new rent")
+    void nextCycleFollowsTheNewRent() {
+        String token = provisionOwner("sched7-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        UUID room = createRoom(token, hostel, "N-1", 1);
+        List<Map<String, Object>> beds = beds(token, hostel);
+        UUID bed = beds.stream().filter(b -> room.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+
+        // joined mid-cycle: check-in raises the proration AND the first full cycle
+        int cycleDay = today.plusDays(10).getDayOfMonth();
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Next Cycle");
+        body.put("phoneNumber", uniquePhone("88"));
+        body.put("joinedOn", today.minusDays(9).toString());
+        body.put("billingMethod", "CUSTOM_DAY");
+        body.put("cycleDay", cycleDay);
+        body.put("monthlyRent", 6000);
+        body.put("bedId", bed.toString());
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        List<Map<String, Object>> before = getList("/api/v1/rent-records", token, hostel).stream()
+                .filter(r -> resident.toString().equals(String.valueOf(r.get("residentId"))))
+                .filter(r -> "CYCLE_RENT".equals(String.valueOf(r.get("recordType"))))
+                .toList();
+        assertThat(before).as("the first full cycle is raised at check-in").hasSize(1);
+        assertThat(new BigDecimal(before.get(0).get("amount").toString())).isEqualByComparingTo("6000");
+
+        Map<String, Object> rates = new HashMap<>();
+        rates.put("monthlyRent", 7200);
+        rates.put("applyToResidents", true);
+        rates.put("rentChange", "SPLIT");
+        Res applied = patch("/api/v1/rooms/" + room + "/rates", rates, token, hostel);
+        assertThat(applied.status).as("body: %s", applied.body).isEqualTo(200);
+
+        List<Map<String, Object>> after = getList("/api/v1/rent-records", token, hostel).stream()
+                .filter(r -> resident.toString().equals(String.valueOf(r.get("residentId"))))
+                .filter(r -> "CYCLE_RENT".equals(String.valueOf(r.get("recordType"))))
+                .toList();
+        assertThat(after).as("still one full cycle").hasSize(1);
+        assertThat(new BigDecimal(after.get(0).get("amount").toString()))
+                .as("the next month now bills 7200, not the old 6000").isEqualByComparingTo("7200");
+    }
+
+    @Test
     @DisplayName("a rounded per-day rate is used for the new part of the split")
     void splitUsesTheRoundedRate() {
         String token = provisionOwner("sched4-" + UUID.randomUUID() + "@test.local");

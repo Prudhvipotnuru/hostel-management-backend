@@ -5,6 +5,9 @@ import org.springframework.stereotype.Component;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -63,16 +66,45 @@ public class RentTermsWriter {
                     WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
                       AND id <> ? AND effective_from < ?
                     """, from.minusDays(1), residentId, hostelId, id, from);
+            rerateFutureCycles(hostelId, residentId, from, monthlyRent, cycleDay, billingMode, id);
             return id;
         }
 
         jdbc.update("UPDATE resident_rent_terms SET effective_to = ? WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL",
                 from.minusDays(1), residentId, hostelId);
-        return jdbc.queryForObject("""
+        UUID created = jdbc.queryForObject("""
                 INSERT INTO resident_rent_terms
                   (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from, billing_mode)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
                 """, UUID.class, hostelId, residentId, monthlyRent, rate,
                 billingMethod, cycleDay, from, billingMode);
+        rerateFutureCycles(hostelId, residentId, from, monthlyRent, cycleDay, billingMode, created);
+        return created;
+    }
+
+    /**
+     * Check-in already raises the first full cycle, so a rent change must move
+     * it too - otherwise the next month keeps billing the old rent. Only whole
+     * cycles are re-priced: a part month left by a split keeps its own amount.
+     */
+    private void rerateFutureCycles(UUID hostelId, UUID residentId, LocalDate from, BigDecimal monthlyRent,
+                                    int cycleDay, String billingMode, UUID termsId) {
+        if (monthlyRent == null || "DAILY".equals(billingMode)) return;
+        List<Map<String, Object>> future = jdbc.queryForList("""
+                SELECT id, period_start::text AS "from", period_end::text AS "to"
+                FROM rent_records
+                WHERE resident_id = ? AND hostel_id = ? AND record_type = 'CYCLE_RENT'
+                  AND period_start >= ?
+                """, residentId, hostelId, from);
+        for (Map<String, Object> row : future) {
+            LocalDate start = LocalDate.parse(String.valueOf(row.get("from")));
+            LocalDate end = LocalDate.parse(String.valueOf(row.get("to")));
+            long days = ChronoUnit.DAYS.between(start, end);
+            boolean wholeMonth = cycleDay > 0 && days >= 28
+                    && start.getDayOfMonth() == Math.min(cycleDay, start.lengthOfMonth());
+            if (!wholeMonth) continue;
+            jdbc.update("UPDATE rent_records SET amount = ?, rent_terms_id = ? WHERE id = ?",
+                    monthlyRent, termsId, row.get("id"));
+        }
     }
 }
