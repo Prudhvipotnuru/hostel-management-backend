@@ -241,7 +241,7 @@ public class RentRecordService {
             // a full cycle is a whole month: the days he stayed are days / the
             // days of that month of its rent - the same rule a split uses
             int cycleDay = row.get("cycle_day") == null ? 0 : ((Number) row.get("cycle_day")).intValue();
-            long monthDays = monthDays(from, cycleDay);
+            long monthDays = Proration.BASE_DAYS;
             amount = monthDays > 0
                     ? monthly.multiply(BigDecimal.valueOf(days))
                             .divide(BigDecimal.valueOf(monthDays), 2, RoundingMode.HALF_UP)
@@ -327,7 +327,7 @@ public class RentRecordService {
         BigDecimal was = new BigDecimal(String.valueOf(row.get("amount")));
 
         String recordType = row.get("type") == null ? "CYCLE_RENT" : String.valueOf(row.get("type"));
-        long monthDaysForRate = monthDays(from, row.get("cycle_day") == null ? 0 : ((Number) row.get("cycle_day")).intValue());
+        long monthDaysForRate = Proration.BASE_DAYS;
         BigDecimal newRateForCycle = newDailyRate != null ? newDailyRate
                 : (newMonthlyRent == null ? null
                         : (monthDaysForRate > 0 ? newMonthlyRent.divide(BigDecimal.valueOf(monthDaysForRate), 4, RoundingMode.HALF_UP)
@@ -412,19 +412,6 @@ public class RentRecordService {
         return splitResult(oldAmount, oldDays, newDays, was, newAmount);
     }
 
-
-    /** The length of the month (between two cycle boundaries) that holds `on`. */
-    private long monthDays(LocalDate on, int cycleDay) {
-        if (cycleDay < 1) return 30;
-        LocalDate boundary = on.withDayOfMonth(Math.min(cycleDay, on.lengthOfMonth()));
-        if (boundary.isAfter(on)) {
-            LocalDate previousMonth = boundary.minusMonths(1);
-            boundary = previousMonth.withDayOfMonth(Math.min(cycleDay, previousMonth.lengthOfMonth()));
-        }
-        LocalDate nextMonth = boundary.plusMonths(1);
-        LocalDate next = nextMonth.withDayOfMonth(Math.min(cycleDay, nextMonth.lengthOfMonth()));
-        return ChronoUnit.DAYS.between(boundary, next);
-    }
 
     private Map<String, Object> splitResult(BigDecimal oldAmount, long oldDays, long newDays,
                                             BigDecimal was, BigDecimal newAmount) {

@@ -44,11 +44,11 @@ class CheckoutSettlementTest extends ApiTestSupport {
 
         Map<String, Object> after = charge(token, hostel, resident);
         assertThat(new BigDecimal(after.get("amount").toString()))
-                .as("10 of the 31 days of December = 6000 x 10 / 31").isEqualByComparingTo("1935.48");
+                .as("10 of 30 days = 2000").isEqualByComparingTo("2000");
         assertThat(String.valueOf(after.get("periodEnd"))).startsWith("2025-12-11");
         Map<?, ?> settlement = (Map<?, ?>) out.body.get("settlement");
         assertThat(settlement.get("settled")).isEqualTo(true);
-        assertThat(new BigDecimal(String.valueOf(settlement.get("difference")))).isEqualByComparingTo("4064.52");
+        assertThat(new BigDecimal(String.valueOf(settlement.get("difference")))).isEqualByComparingTo("4000");
     }
 
     @Test
@@ -86,7 +86,7 @@ class CheckoutSettlementTest extends ApiTestSupport {
                 .map(r -> new BigDecimal(String.valueOf(r.get("amount"))))
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         assertThat(after).as("the new half he never stayed in is gone").hasSize(1);
-        assertThat(charged).as("9 days of 6000 over 31").isEqualByComparingTo("1741.94");
+        assertThat(charged).as("9 days of 6000 at 200 a day").isEqualByComparingTo("1800");
     }
 
     @Test

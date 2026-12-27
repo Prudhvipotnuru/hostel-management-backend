@@ -217,7 +217,7 @@ class RentTermsScheduleTest extends ApiTestSupport {
                 .sorted((a, b) -> String.valueOf(a.get("periodStart")).compareTo(String.valueOf(b.get("periodStart"))))
                 .toList();
         assertThat(cycles).hasSize(2);
-        assertThat(new BigDecimal(cycles.get(0).get("amount").toString())).isEqualByComparingTo("1935.48");
+        assertThat(new BigDecimal(cycles.get(0).get("amount").toString())).isEqualByComparingTo("2000");
         assertThat(new BigDecimal(cycles.get(1).get("amount").toString()))
                 .as("21 days x 350").isEqualByComparingTo("7350");
     }
@@ -262,7 +262,7 @@ class RentTermsScheduleTest extends ApiTestSupport {
             java.math.BigDecimal total = cycles.stream()
                     .map(r -> new BigDecimal(String.valueOf(r.get("amount"))))
                     .reduce(BigDecimal.ZERO, BigDecimal::add);
-            assertThat(total).as("10/31 of 6000 + 21/31 of 9000").isEqualByComparingTo("8032.25");
+            assertThat(total).as("10 days at 6000/30 + 21 at 9000/30").isEqualByComparingTo("8300");
         }
     }
 

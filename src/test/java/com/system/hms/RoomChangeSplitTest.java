@@ -62,8 +62,8 @@ class RoomChangeSplitTest extends ApiTestSupport {
         List<Map<String, Object>> after = cycles(token, hostel, resident);
         assertThat(after).as("the cycle is now two records").hasSize(2);
         // 10 days at 6000/30 = 2000, then 21 days at 9000/30 = 6300
-        assertThat(new BigDecimal(after.get(0).get("amount").toString())).isEqualByComparingTo("1935.48");
-        assertThat(new BigDecimal(after.get(1).get("amount").toString())).isEqualByComparingTo("6096.77");
+        assertThat(new BigDecimal(after.get(0).get("amount").toString())).isEqualByComparingTo("2000");
+        assertThat(new BigDecimal(after.get(1).get("amount").toString())).isEqualByComparingTo("6300");
         assertThat(String.valueOf(after.get(0).get("periodEnd"))).startsWith(today.toString());
         assertThat(String.valueOf(after.get(1).get("periodStart"))).startsWith(today.toString());
     }
@@ -300,10 +300,11 @@ class RoomChangeSplitTest extends ApiTestSupport {
                 .reduce(BigDecimal.ZERO, BigDecimal::add);
         long totalDays = java.time.temporal.ChronoUnit.DAYS.between(today.minusDays(10),
                 today.minusDays(10).plusMonths(1));
-        BigDecimal expected = new BigDecimal("6000").multiply(BigDecimal.valueOf(10))
-                .divide(BigDecimal.valueOf(totalDays), 2, java.math.RoundingMode.HALF_UP)
-                .add(new BigDecimal("7800").multiply(BigDecimal.valueOf(totalDays - 10))
-                        .divide(BigDecimal.valueOf(totalDays), 2, java.math.RoundingMode.HALF_UP));
+        BigDecimal expected = new BigDecimal("6000").divide(BigDecimal.valueOf(30), 4, java.math.RoundingMode.HALF_UP)
+                .multiply(BigDecimal.valueOf(10))
+                .add(new BigDecimal("7800").divide(BigDecimal.valueOf(30), 4, java.math.RoundingMode.HALF_UP)
+                        .multiply(BigDecimal.valueOf(totalDays - 10)))
+                .setScale(2, java.math.RoundingMode.HALF_UP);
         assertThat(total).as("10 days at 200 + the rest at 260, never a double month").isEqualByComparingTo(expected);
     }
 
