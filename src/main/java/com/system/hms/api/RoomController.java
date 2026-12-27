@@ -9,6 +9,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
@@ -23,12 +24,15 @@ import com.system.hms.api.dto.*;
 public class RoomController extends ApiSupport {
     private final JdbcTemplate jdbc;
     private final com.system.hms.rent.RentTermsWriter rentTermsWriter;
+    private final com.system.hms.rent.RentRecordService rentRecordService;
 
     public RoomController(JdbcTemplate jdbc, HostelAccess hostelAccess,
-                          com.system.hms.rent.RentTermsWriter rentTermsWriter) {
+                          com.system.hms.rent.RentTermsWriter rentTermsWriter,
+                          com.system.hms.rent.RentRecordService rentRecordService) {
         super(hostelAccess);
         this.jdbc = jdbc;
         this.rentTermsWriter = rentTermsWriter;
+        this.rentRecordService = rentRecordService;
     }
 
     @GetMapping("/rooms")
@@ -58,6 +62,30 @@ public class RoomController extends ApiSupport {
                 LIMIT ? OFFSET ?
                 """, hostelId, archived, limit, pageOffset(page, limit));
         return pageOf(rows, total == null ? 0 : total, page, limit);
+    }
+
+    @GetMapping("/rooms/{roomId}")
+    public Map<String, Object> oneRoom(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                       @PathVariable UUID roomId) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        List<Map<String, Object>> rows = jdbc.queryForList("""
+                SELECT ro.id, ro.room_number AS "roomNumber", ro.floor_label AS "floorLabel",
+                       ro.note, ro.monthly_rent AS "monthlyRent", ro.daily_rate AS "dailyRate",
+                       ro.proration_rate AS "prorationRate",
+                       ro.archived_at IS NOT NULL AS "archived",
+                       count(b.id) AS "bedCount",
+                       count(a.id) FILTER (WHERE a.id IS NOT NULL) AS "occupiedBeds",
+                       count(b.id) FILTER (WHERE b.status = 'AVAILABLE' AND a.id IS NULL) AS "availableBeds",
+                       EXISTS (SELECT 1 FROM bed_allocations a2 JOIN beds b2 ON b2.id = a2.bed_id
+                               WHERE b2.room_id = ro.id) AS "hadResidents"
+                FROM rooms ro
+                LEFT JOIN beds b ON b.room_id = ro.id AND b.status <> 'INACTIVE'
+                LEFT JOIN bed_allocations a ON a.bed_id = b.id AND a.ended_on IS NULL
+                WHERE ro.id = ? AND ro.hostel_id = ?
+                GROUP BY ro.id
+                """, roomId, hostelId);
+        if (rows.isEmpty()) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Room not found");
+        return rows.get(0);
     }
 
     @PostMapping("/rooms")
@@ -206,7 +234,8 @@ public class RoomController extends ApiSupport {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         return jdbc.queryForList("""
                 SELECT b.id, b.bed_label AS "bedLabel", b.status, ro.id AS "roomId",
-                       ro.room_number AS "roomNumber", r.id AS "residentId", r.full_name AS "residentName"
+                       ro.room_number AS "roomNumber", ro.monthly_rent AS "monthlyRent",
+                       ro.daily_rate AS "dailyRate", r.id AS "residentId", r.full_name AS "residentName"
                 FROM beds b JOIN rooms ro ON ro.id = b.room_id
                 LEFT JOIN bed_allocations a ON a.bed_id = b.id AND a.ended_on IS NULL
                 LEFT JOIN residents r ON r.id = a.resident_id
@@ -234,25 +263,50 @@ public class RoomController extends ApiSupport {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Room not found");
         }
 
-        // The owner asked for the new rent to apply to everyone in this room.
-        // It starts at the next cycle boundary - the current period is already
-        // billed and is never rewritten.
-        if (Boolean.TRUE.equals(request.applyToResidents()) && request.monthlyRent() != null) {
+        // The owner asked for the new rent to apply to everyone in this room -
+        // the same choice a room move offers: wait for the next cycle, or start
+        // today and split the cycle already billed.
+        if (Boolean.TRUE.equals(request.applyToResidents())
+                && (request.monthlyRent() != null || request.dailyRate() != null)) {
             LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+            boolean split = "SPLIT".equalsIgnoreCase(request.rentChange() == null ? "" : request.rentChange());
             List<Map<String, Object>> residents = jdbc.queryForList("""
-                    SELECT r.id, t.id AS terms_id, t.cycle_day, t.billing_method
+                    SELECT r.id, t.id AS terms_id, t.cycle_day, t.billing_method,
+                           t.billing_mode, t.monthly_rent, t.daily_rate
                     FROM bed_allocations a
                     JOIN beds b ON b.id = a.bed_id
                     JOIN residents r ON r.id = a.resident_id
                     JOIN resident_rent_terms t ON t.resident_id = r.id AND t.effective_to IS NULL
                     WHERE b.room_id = ? AND b.hostel_id = ? AND a.ended_on IS NULL
-                      AND r.status = 'ACTIVE' AND t.billing_mode <> 'DAILY'
+                      AND r.status = 'ACTIVE'
                     """, roomId, hostelId);
             for (Map<String, Object> resident : residents) {
+                UUID residentId = (UUID) resident.get("id");
                 int cycleDay = ((Number) resident.get("cycle_day")).intValue();
-                LocalDate from = nextCycleBoundary(today, cycleDay);
-                rentTermsWriter.scheduleNewRent(hostelId, (UUID) resident.get("id"), from,
-                        request.monthlyRent(), (String) resident.get("billing_method"), cycleDay);
+                String billingMethod = (String) resident.get("billing_method");
+                boolean daily = "DAILY".equals(String.valueOf(resident.get("billing_mode")));
+
+                // a daily stay follows the room's daily rate; a monthly one its monthly rent
+                if (daily && request.dailyRate() == null) continue;
+                if (!daily && request.monthlyRent() == null) continue;
+
+                BigDecimal monthly = daily
+                        ? (resident.get("monthly_rent") == null ? null : new BigDecimal(String.valueOf(resident.get("monthly_rent"))))
+                        : request.monthlyRent();
+                BigDecimal newRate = daily ? request.dailyRate() : request.prorationRate();
+                BigDecimal oldRate = request.oldRates() == null || request.oldRates().get(residentId.toString()) == null
+                        ? null
+                        : request.oldRates().get(residentId.toString());
+
+                // a daily stay has no cycle boundary - the new rate starts today
+                boolean startsToday = split || daily;
+                LocalDate from = startsToday ? today : nextCycleBoundary(today, cycleDay);
+                UUID termsId = rentTermsWriter.scheduleNewRent(hostelId, residentId, from,
+                        monthly, daily ? request.dailyRate() : null,
+                        billingMethod, cycleDay, daily ? "DAILY" : "MONTHLY");
+                if (startsToday) {
+                    rentRecordService.splitCycleAtMove(hostelId, residentId, today, monthly, termsId, newRate, oldRate);
+                }
             }
         }
         return updated.get(0);

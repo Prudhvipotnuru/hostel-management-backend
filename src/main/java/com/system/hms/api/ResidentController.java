@@ -387,8 +387,17 @@ public class ResidentController extends ApiSupport {
                 request.checkedOutOn(), residentId, hostelId);
         jdbc.update("UPDATE residents SET status = 'CHECKED_OUT', checked_out_on = ?, updated_at = now() WHERE id = ?",
                 request.checkedOutOn(), residentId);
-        return Map.of("residentId", residentId, "status", "CHECKED_OUT",
-                "checkedOutOn", request.checkedOutOn(), "rentDuesRemainPayable", true);
+
+        // charge only the days he was actually there
+        Map<String, Object> settlement = rentRecordService.settleAtCheckout(hostelId, residentId, request.checkedOutOn());
+
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("residentId", residentId);
+        out.put("status", "CHECKED_OUT");
+        out.put("checkedOutOn", request.checkedOutOn());
+        out.put("rentDuesRemainPayable", true);
+        out.put("settlement", settlement);
+        return out;
     }
 
     // ---- room change --------------------------------------------------------
@@ -441,26 +450,49 @@ public class ResidentController extends ApiSupport {
         // A different room can mean a different rent. The change takes effect at
         // the next cycle boundary, never mid-cycle: the current period is already
         // billed and stays as it is.
-        if (request.newMonthlyRent() != null) {
+        Map<String, Object> rentChange = null;
+        if (request.newMonthlyRent() != null || request.newDailyRate() != null) {
             Map<String, Object> terms = jdbc.queryForMap("""
-                    SELECT id, monthly_rent, cycle_day, billing_method FROM resident_rent_terms
+                    SELECT id, monthly_rent, daily_rate, cycle_day, billing_method, billing_mode
+                    FROM resident_rent_terms
                     WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
                     ORDER BY effective_from DESC LIMIT 1
                     """, residentId, hostelId);
             int cycleDay = ((Number) terms.get("cycle_day")).intValue();
-            LocalDate from = nextCycleBoundary(today, cycleDay);
-            rentTermsWriter.scheduleNewRent(hostelId, residentId, from, request.newMonthlyRent(),
-                    (String) terms.get("billing_method"), cycleDay);
+            String billingMode = terms.get("billing_mode") == null ? "MONTHLY" : String.valueOf(terms.get("billing_mode"));
+            boolean daily = "DAILY".equals(billingMode);
+            boolean split = "SPLIT".equalsIgnoreCase(request.rentChange() == null ? "" : request.rentChange());
+            // SPLIT: the new rent starts the day he moves, and the cycle already
+            // billed is cut in two. NEXT_CYCLE: nothing changes until the boundary.
+            // a daily stay has no cycle boundary: its new rate starts today
+            boolean startsToday = split || daily;
+            LocalDate from = startsToday ? today : nextCycleBoundary(today, cycleDay);
+            BigDecimal monthly = daily
+                    ? (terms.get("monthly_rent") == null ? null : new BigDecimal(String.valueOf(terms.get("monthly_rent"))))
+                    : request.newMonthlyRent();
+            BigDecimal dailyRate = daily ? request.newDailyRate() : null;
+            if (daily && dailyRate == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A daily stay needs a new daily rate");
+            }
+            UUID newTermsId = rentTermsWriter.scheduleNewRent(hostelId, residentId, from,
+                    monthly, dailyRate, (String) terms.get("billing_method"), cycleDay, billingMode);
+            if (startsToday) {
+                BigDecimal perDay = daily ? dailyRate : request.prorationRate();
+                rentChange = rentRecordService.splitCycleAtMove(hostelId, residentId, today,
+                        monthly, newTermsId, perDay, daily ? null : request.oldRate());
+            }
         }
 
-        return jdbc.queryForMap("""
+        Map<String, Object> moved = new java.util.LinkedHashMap<>(jdbc.queryForMap("""
                 SELECT a.started_on AS "startedOn", b.id AS "bedId", b.bed_label AS "bedLabel",
                        ro.room_number AS "roomNumber"
                 FROM bed_allocations a
                 JOIN beds b ON b.id = a.bed_id
                 JOIN rooms ro ON ro.id = b.room_id
                 WHERE a.resident_id = ? AND a.hostel_id = ? AND a.ended_on IS NULL
-                """, residentId, hostelId);
+                """, residentId, hostelId));
+        if (rentChange != null) moved.put("rentChange", rentChange);
+        return moved;
     }
 
     private LocalDate nextCycleBoundary(LocalDate from, int cycleDay) {

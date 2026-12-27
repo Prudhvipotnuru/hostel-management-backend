@@ -108,6 +108,11 @@ public class RentController extends ApiSupport {
             }
             default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported billing method");
         };
+        String billingMode = jdbc.queryForObject("""
+                SELECT billing_mode FROM resident_rent_terms
+                WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
+                ORDER BY effective_from DESC LIMIT 1
+                """, String.class, residentId, hostelId);
         Integer ended = jdbc.update("""
                 UPDATE resident_rent_terms SET effective_to = ?
                 WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
@@ -115,12 +120,13 @@ public class RentController extends ApiSupport {
         if (ended != 1) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Could not find the current rent terms");
         }
+        // a daily stay stays daily - the terms change only moves its numbers
         UUID termsId = jdbc.queryForObject("""
                 INSERT INTO resident_rent_terms
-                  (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from)
-                VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
+                  (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from, billing_mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
                 """, UUID.class, hostelId, residentId, request.monthlyRent(), request.dailyRate(),
-                method, cycleDay, effectiveFrom);
+                method, cycleDay, effectiveFrom, billingMode == null ? "MONTHLY" : billingMode);
         LocalDate boundary = cycleDate(YearMonth.from(effectiveFrom), cycleDay);
         if (boundary.isBefore(effectiveFrom)) boundary = cycleDate(YearMonth.from(effectiveFrom).plusMonths(1), cycleDay);
         long transitionDays = ChronoUnit.DAYS.between(effectiveFrom, boundary);
