@@ -167,6 +167,16 @@ public class RentRecordService {
      */
     @Transactional
     public Map<String, Object> settleAtCheckout(UUID hostelId, UUID residentId, LocalDate checkoutOn) {
+        // charges for periods that start on or after the day he left were never
+        // earned: the next cycle raised at check-in, or the second half a split
+        // created when the rent changed that same day
+        jdbc.update("""
+                DELETE FROM rent_records
+                WHERE resident_id = ? AND hostel_id = ?
+                  AND record_type IN ('CYCLE_RENT', 'PRORATION')
+                  AND period_start >= ?
+                """, residentId, hostelId, checkoutOn);
+
         String mode = jdbc.queryForObject("""
                 SELECT billing_mode FROM resident_rent_terms
                 WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
@@ -208,7 +218,7 @@ public class RentRecordService {
     private Map<String, Object> settleMonthlyCycle(UUID hostelId, UUID residentId, LocalDate checkoutOn) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT r.id, r.period_start::text AS "from", r.period_end::text AS "to",
-                       r.amount, t.monthly_rent, r.record_type AS "type"
+                       r.amount, t.monthly_rent, t.cycle_day, r.record_type AS "type"
                 FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
                 WHERE r.resident_id = ? AND r.hostel_id = ?
                   AND r.record_type IN ('CYCLE_RENT', 'PRORATION')
@@ -228,7 +238,14 @@ public class RentRecordService {
             BigDecimal perDay = was.divide(BigDecimal.valueOf(periodDays), 4, RoundingMode.HALF_UP);
             amount = perDay.multiply(BigDecimal.valueOf(days)).setScale(2, RoundingMode.HALF_UP);
         } else {
-            amount = Proration.amount(monthly, null, days);
+            // a full cycle is a whole month: the days he stayed are days / the
+            // days of that month of its rent - the same rule a split uses
+            int cycleDay = row.get("cycle_day") == null ? 0 : ((Number) row.get("cycle_day")).intValue();
+            long monthDays = monthDays(from, cycleDay);
+            amount = monthDays > 0
+                    ? monthly.multiply(BigDecimal.valueOf(days))
+                            .divide(BigDecimal.valueOf(monthDays), 2, RoundingMode.HALF_UP)
+                    : Proration.amount(monthly, null, days);
         }
         if (amount.compareTo(was) == 0) return Map.of("settled", false);
 
