@@ -310,15 +310,18 @@ public class RentRecordService {
         BigDecimal was = new BigDecimal(String.valueOf(row.get("amount")));
 
         String recordType = row.get("type") == null ? "CYCLE_RENT" : String.valueOf(row.get("type"));
+        long monthDaysForRate = monthDays(from, row.get("cycle_day") == null ? 0 : ((Number) row.get("cycle_day")).intValue());
         BigDecimal newRateForCycle = newDailyRate != null ? newDailyRate
-                : (newMonthlyRent == null ? null : Proration.derivedRate(newMonthlyRent));
+                : (newMonthlyRent == null ? null
+                        : (monthDaysForRate > 0 ? newMonthlyRent.divide(BigDecimal.valueOf(monthDaysForRate), 4, RoundingMode.HALF_UP)
+                                                : Proration.derivedRate(newMonthlyRent)));
         // the billed amount is the real "before": by now the terms row may
         // already carry the new rent, since it was re-dated a moment ago
         BigDecimal billedMonthly = "PRORATION".equals(recordType) ? oldMonthly : was;
         BigDecimal oldRateForCycle = oldDailyRate != null ? oldDailyRate
-                : ("PRORATION".equals(recordType) && totalDays > 0
-                        ? was.divide(BigDecimal.valueOf(totalDays), 4, RoundingMode.HALF_UP)
-                        : (billedMonthly == null ? null : Proration.derivedRate(billedMonthly)));
+                : (monthDaysForRate > 0 && billedMonthly != null
+                        ? was.divide(BigDecimal.valueOf(monthDaysForRate), 4, RoundingMode.HALF_UP)
+                        : null);
 
         // the rent did not actually change - leave the bill alone
         if (newRateForCycle != null && oldRateForCycle != null
@@ -336,10 +339,14 @@ public class RentRecordService {
             boolean fullCycle = "CYCLE_RENT".equals(recordType) && cycleDay > 0
                     && from.getDayOfMonth() == Math.min(cycleDay, from.lengthOfMonth());
             BigDecimal amount;
-            if (fullCycle && newMonthlyRent != null) {
-                amount = newMonthlyRent.setScale(2, RoundingMode.HALF_UP);
-            } else if (newDailyRate != null) {
+            if (newDailyRate != null) {
                 amount = newDailyRate.multiply(BigDecimal.valueOf(totalDays)).setScale(2, RoundingMode.HALF_UP);
+            } else if (fullCycle && newMonthlyRent != null) {
+                amount = newMonthlyRent.setScale(2, RoundingMode.HALF_UP);
+            } else if ("CYCLE_RENT".equals(recordType) && newMonthlyRent != null && monthDaysForRate > 0) {
+                // a second half left by an earlier split: part of the same month
+                amount = newMonthlyRent.multiply(BigDecimal.valueOf(totalDays))
+                        .divide(BigDecimal.valueOf(monthDaysForRate), 2, RoundingMode.HALF_UP);
             } else {
                 amount = Proration.amount(newMonthlyRent, null, totalDays);
             }
@@ -349,20 +356,32 @@ public class RentRecordService {
             return splitResult(BigDecimal.ZERO, oldDays, newDays, was, amount);
         }
 
+        // a full cycle is a whole month: its rent is split over the days that
+        // month actually has (31 in December, 28 in February), so the two halves
+        // always add back to the month's rent. A prorated first bill is part of
+        // a month and keeps the per-day rate it was raised at.
+        boolean fullMonth = "CYCLE_RENT".equals(recordType) && monthDaysForRate > 0;
         BigDecimal oldAmount;
         if (oldDailyRate != null && oldDailyRate.signum() > 0) {
             oldAmount = oldDailyRate.multiply(BigDecimal.valueOf(oldDays)).setScale(2, RoundingMode.HALF_UP);
-        } else if ("PRORATION".equals(recordType) && totalDays > 0) {
-            // a first part-month bill carries the owner's own per-day rate (say
-            // 230 a day, not 6000/30), so the days before today keep that rate
-            BigDecimal perDay = was.divide(BigDecimal.valueOf(totalDays), 4, RoundingMode.HALF_UP);
-            oldAmount = perDay.multiply(BigDecimal.valueOf(oldDays)).setScale(2, RoundingMode.HALF_UP);
+        } else if (fullMonth) {
+            oldAmount = billedMonthly.multiply(BigDecimal.valueOf(oldDays))
+                    .divide(BigDecimal.valueOf(monthDaysForRate), 2, RoundingMode.HALF_UP);
         } else {
-            oldAmount = Proration.amount(billedMonthly, null, oldDays);
+            BigDecimal perDay = totalDays > 0
+                    ? was.divide(BigDecimal.valueOf(totalDays), 4, RoundingMode.HALF_UP)
+                    : Proration.derivedRate(billedMonthly);
+            oldAmount = perDay.multiply(BigDecimal.valueOf(oldDays)).setScale(2, RoundingMode.HALF_UP);
         }
-        BigDecimal newAmount = newDailyRate != null
-                ? newDailyRate.multiply(BigDecimal.valueOf(newDays)).setScale(2, RoundingMode.HALF_UP)
-                : Proration.amount(newMonthlyRent, null, newDays);
+        BigDecimal newAmount;
+        if (newDailyRate != null) {
+            newAmount = newDailyRate.multiply(BigDecimal.valueOf(newDays)).setScale(2, RoundingMode.HALF_UP);
+        } else if (fullMonth) {
+            newAmount = newMonthlyRent.multiply(BigDecimal.valueOf(newDays))
+                    .divide(BigDecimal.valueOf(monthDaysForRate), 2, RoundingMode.HALF_UP);
+        } else {
+            newAmount = Proration.amount(newMonthlyRent, null, newDays);
+        }
         jdbc.update("""
                 UPDATE rent_records
                 SET amount = ?, period_end = ?, calculation_details = calculation_details || ?::jsonb
@@ -374,6 +393,20 @@ public class RentRecordService {
                 Map.of("splitOnMove", true, "days", newDays, "monthlyRent", newMonthlyRent,
                         "formula", "monthlyRent / 30 * days"));
         return splitResult(oldAmount, oldDays, newDays, was, newAmount);
+    }
+
+
+    /** The length of the month (between two cycle boundaries) that holds `on`. */
+    private long monthDays(LocalDate on, int cycleDay) {
+        if (cycleDay < 1) return 30;
+        LocalDate boundary = on.withDayOfMonth(Math.min(cycleDay, on.lengthOfMonth()));
+        if (boundary.isAfter(on)) {
+            LocalDate previousMonth = boundary.minusMonths(1);
+            boundary = previousMonth.withDayOfMonth(Math.min(cycleDay, previousMonth.lengthOfMonth()));
+        }
+        LocalDate nextMonth = boundary.plusMonths(1);
+        LocalDate next = nextMonth.withDayOfMonth(Math.min(cycleDay, nextMonth.lengthOfMonth()));
+        return ChronoUnit.DAYS.between(boundary, next);
     }
 
     private Map<String, Object> splitResult(BigDecimal oldAmount, long oldDays, long newDays,
