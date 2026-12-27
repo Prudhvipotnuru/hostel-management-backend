@@ -151,10 +151,78 @@ class RoomChangeSplitTest extends ApiTestSupport {
                 .filter(r -> r.get("periodStart").toString().startsWith(today.toString()))
                 .map(r -> new BigDecimal(String.valueOf(r.get("amount"))))
                 .findFirst().orElse(null);
-        assertThat(oldPart).as("10 days at 6000/30").isNotNull();
-        assertThat(oldPart).isEqualByComparingTo("2000");
+        // the split is at today, so the two halves follow the period's real length
+        java.time.LocalDate periodFrom = java.time.LocalDate.parse(String.valueOf(before.get(0).get("periodStart")));
+        java.time.LocalDate periodTo = java.time.LocalDate.parse(String.valueOf(before.get(0).get("periodEnd")));
+        long periodDays = java.time.temporal.ChronoUnit.DAYS.between(periodFrom, periodTo);
+        long oldDays = java.time.temporal.ChronoUnit.DAYS.between(periodFrom, today);
+        java.math.BigDecimal perDay = new BigDecimal(String.valueOf(before.get(0).get("amount")))
+                .divide(BigDecimal.valueOf(periodDays), 4, java.math.RoundingMode.HALF_UP);
+        assertThat(oldPart).as(oldDays + " days at the billed per-day rate").isNotNull();
+        assertThat(oldPart).isEqualByComparingTo(
+                perDay.multiply(BigDecimal.valueOf(oldDays)).setScale(2, java.math.RoundingMode.HALF_UP));
         assertThat(newPart).as("the rest of the period at the new rent").isNotNull();
-        assertThat(newPart).isEqualByComparingTo("1800");
+        assertThat(newPart).isEqualByComparingTo(
+                new BigDecimal("9000").divide(BigDecimal.valueOf(30), 4, java.math.RoundingMode.HALF_UP)
+                        .multiply(BigDecimal.valueOf(periodDays - oldDays))
+                        .setScale(2, java.math.RoundingMode.HALF_UP));
+    }
+
+    @Test
+    @DisplayName("the old half keeps the per-day rate the first bill was raised at")
+    void keepsTheOwnersPerDayRate() {
+        String token = provisionOwner("spl5-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        UUID room = createRoom(token, hostel, "A-5", 1);
+        List<Map<String, Object>> beds = beds(token, hostel);
+        UUID bed = beds.stream().filter(b -> room.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+
+        // joined 9 days ago, cycle on the day 10 days from now, and the owner
+        // typed 230 a day at check-in - not 6000/30 = 200
+        int cycleDay = today.plusDays(10).getDayOfMonth();
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Owner Rate");
+        body.put("phoneNumber", uniquePhone("75"));
+        body.put("joinedOn", today.minusDays(9).toString());
+        body.put("billingMethod", "CUSTOM_DAY");
+        body.put("cycleDay", cycleDay);
+        body.put("monthlyRent", 6000);
+        body.put("dailyRate", 230);
+        body.put("bedId", bed.toString());
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        Map<String, Object> proration = getList("/api/v1/rent-records", token, hostel).stream()
+                .filter(r -> resident.toString().equals(String.valueOf(r.get("residentId"))))
+                .filter(r -> "PRORATION".equals(String.valueOf(r.get("recordType"))))
+                .findFirst().orElseThrow();
+        assertThat(new BigDecimal(proration.get("amount").toString()))
+                .as("19 days at the owner's 230 a day").isEqualByComparingTo("4370");
+
+        Map<String, Object> rates = new HashMap<>();
+        rates.put("monthlyRent", 7200);
+        rates.put("dailyRate", 240);
+        rates.put("applyToResidents", true);
+        rates.put("rentChange", "SPLIT");
+        rates.put("prorationRate", 240);
+        Res applied = patch("/api/v1/rooms/" + room + "/rates", rates, token, hostel);
+        assertThat(applied.status).as("body: %s", applied.body).isEqualTo(200);
+
+        List<Map<String, Object>> cycles = getList("/api/v1/rent-records", token, hostel).stream()
+                .filter(r -> resident.toString().equals(String.valueOf(r.get("residentId"))))
+                .filter(r -> r.get("periodEnd").toString().compareTo(today.toString()) >= 0)
+                .filter(r -> r.get("periodStart").toString().compareTo(today.toString()) <= 0)
+                .toList();
+        java.math.BigDecimal oldPart = cycles.stream()
+                .filter(r -> r.get("periodEnd").toString().startsWith(today.toString()))
+                .map(r -> new BigDecimal(String.valueOf(r.get("amount"))))
+                .findFirst().orElseThrow();
+        java.math.BigDecimal newPart = cycles.stream()
+                .filter(r -> r.get("periodStart").toString().startsWith(today.toString()))
+                .map(r -> new BigDecimal(String.valueOf(r.get("amount"))))
+                .findFirst().orElseThrow();
+        assertThat(oldPart).as("9 days at 230, the rate he was billed").isEqualByComparingTo("2070");
+        assertThat(newPart).as("10 days at 240").isEqualByComparingTo("2400");
     }
 
     @Test

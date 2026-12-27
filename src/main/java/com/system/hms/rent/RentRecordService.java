@@ -208,7 +208,7 @@ public class RentRecordService {
     private Map<String, Object> settleMonthlyCycle(UUID hostelId, UUID residentId, LocalDate checkoutOn) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT r.id, r.period_start::text AS "from", r.period_end::text AS "to",
-                       r.amount, t.monthly_rent
+                       r.amount, t.monthly_rent, r.record_type AS "type"
                 FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
                 WHERE r.resident_id = ? AND r.hostel_id = ?
                   AND r.record_type IN ('CYCLE_RENT', 'PRORATION')
@@ -221,8 +221,15 @@ public class RentRecordService {
         long days = ChronoUnit.DAYS.between(from, checkoutOn);
         if (days <= 0) return Map.of("settled", false);
         BigDecimal monthly = new BigDecimal(String.valueOf(row.get("monthly_rent")));
-        BigDecimal amount = Proration.amount(monthly, null, days);
         BigDecimal was = new BigDecimal(String.valueOf(row.get("amount")));
+        BigDecimal amount;
+        long periodDays = ChronoUnit.DAYS.between(from, LocalDate.parse(String.valueOf(row.get("to"))));
+        if ("PRORATION".equals(String.valueOf(row.get("type"))) && periodDays > 0) {
+            BigDecimal perDay = was.divide(BigDecimal.valueOf(periodDays), 4, RoundingMode.HALF_UP);
+            amount = perDay.multiply(BigDecimal.valueOf(days)).setScale(2, RoundingMode.HALF_UP);
+        } else {
+            amount = Proration.amount(monthly, null, days);
+        }
         if (amount.compareTo(was) == 0) return Map.of("settled", false);
 
         jdbc.update("""
@@ -303,7 +310,16 @@ public class RentRecordService {
             return splitResult(BigDecimal.ZERO, oldDays, newDays, was, amount);
         }
 
-        BigDecimal oldAmount = Proration.amount(oldMonthly, null, oldDays);
+        String recordType = row.get("type") == null ? "CYCLE_RENT" : String.valueOf(row.get("type"));
+        BigDecimal oldAmount;
+        if ("PRORATION".equals(recordType) && totalDays > 0) {
+            // a first part-month bill carries the owner's own per-day rate (say
+            // 230 a day, not 6000/30), so the days before today keep that rate
+            BigDecimal perDay = was.divide(BigDecimal.valueOf(totalDays), 4, RoundingMode.HALF_UP);
+            oldAmount = perDay.multiply(BigDecimal.valueOf(oldDays)).setScale(2, RoundingMode.HALF_UP);
+        } else {
+            oldAmount = Proration.amount(oldMonthly, null, oldDays);
+        }
         BigDecimal newAmount = newDailyRate != null
                 ? newDailyRate.multiply(BigDecimal.valueOf(newDays)).setScale(2, RoundingMode.HALF_UP)
                 : Proration.amount(newMonthlyRent, null, newDays);
@@ -314,8 +330,7 @@ public class RentRecordService {
                 """, oldAmount, moveOn,
                 "{\"splitOnMove\": true, \"days\": " + oldDays + ", \"wasCharged\": " + was.toPlainString() + "}",
                 row.get("id"));
-        String type = row.get("type") == null ? "CYCLE_RENT" : String.valueOf(row.get("type"));
-        insertRecord(hostelId, residentId, newTermsId, moveOn, to, moveOn, newAmount, type,
+        insertRecord(hostelId, residentId, newTermsId, moveOn, to, moveOn, newAmount, recordType,
                 Map.of("splitOnMove", true, "days", newDays, "monthlyRent", newMonthlyRent,
                         "formula", "monthlyRent / 30 * days"));
         return splitResult(oldAmount, oldDays, newDays, was, newAmount);
