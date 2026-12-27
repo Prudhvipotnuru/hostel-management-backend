@@ -270,13 +270,23 @@ public class RentRecordService {
     @Transactional
     public Map<String, Object> splitCycleAtMove(UUID hostelId, UUID residentId, LocalDate moveOn,
                                                 BigDecimal newMonthlyRent, UUID newTermsId) {
-        return splitCycleAtMove(hostelId, residentId, moveOn, newMonthlyRent, newTermsId, null);
+        return splitCycleAtMove(hostelId, residentId, moveOn, newMonthlyRent, newTermsId, null, null);
     }
 
-    /** newDailyRate, when given, is the per-day rate the owner rounded to for the new part. */
     public Map<String, Object> splitCycleAtMove(UUID hostelId, UUID residentId, LocalDate moveOn,
                                                 BigDecimal newMonthlyRent, UUID newTermsId,
                                                 BigDecimal newDailyRate) {
+        return splitCycleAtMove(hostelId, residentId, moveOn, newMonthlyRent, newTermsId, newDailyRate, null);
+    }
+
+    /**
+     * @param newDailyRate the per-day rate for the days from the move on, or null for monthly / 30
+     * @param oldDailyRate the per-day rate the owner set for the days before, or null to keep
+     *                     whatever the period was billed at
+     */
+    public Map<String, Object> splitCycleAtMove(UUID hostelId, UUID residentId, LocalDate moveOn,
+                                                BigDecimal newMonthlyRent, UUID newTermsId,
+                                                BigDecimal newDailyRate, BigDecimal oldDailyRate) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT r.id, r.period_start::text AS "from", r.period_end::text AS "to",
                        r.due_date::text AS due, r.amount, t.monthly_rent, r.rent_terms_id,
@@ -312,7 +322,9 @@ public class RentRecordService {
 
         String recordType = row.get("type") == null ? "CYCLE_RENT" : String.valueOf(row.get("type"));
         BigDecimal oldAmount;
-        if ("PRORATION".equals(recordType) && totalDays > 0) {
+        if (oldDailyRate != null && oldDailyRate.signum() > 0) {
+            oldAmount = oldDailyRate.multiply(BigDecimal.valueOf(oldDays)).setScale(2, RoundingMode.HALF_UP);
+        } else if ("PRORATION".equals(recordType) && totalDays > 0) {
             // a first part-month bill carries the owner's own per-day rate (say
             // 230 a day, not 6000/30), so the days before today keep that rate
             BigDecimal perDay = was.divide(BigDecimal.valueOf(totalDays), 4, RoundingMode.HALF_UP);

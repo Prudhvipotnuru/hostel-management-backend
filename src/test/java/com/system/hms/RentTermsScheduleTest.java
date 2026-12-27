@@ -50,6 +50,93 @@ class RentTermsScheduleTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("a daily stay follows the room's daily rate and is split at today")
+    void dailyStayFollowsTheDailyRate() {
+        String token = provisionOwner("sched5-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        UUID room = createRoom(token, hostel, "D-1", 1);
+        List<Map<String, Object>> beds = beds(token, hostel);
+        UUID bed = beds.stream().filter(b -> room.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Daily Abhishek");
+        body.put("phoneNumber", uniquePhone("86"));
+        body.put("joinedOn", today.minusDays(1).toString());
+        body.put("billingMethod", "JOINING_DATE");
+        body.put("billingMode", "DAILY");
+        body.put("stayDays", 5);
+        body.put("dailyRate", 300);
+        body.put("bedId", bed.toString());
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        Map<String, Object> rates = new HashMap<>();
+        rates.put("dailyRate", 350);
+        rates.put("applyToResidents", true);
+        rates.put("rentChange", "SPLIT");
+        Res applied = patch("/api/v1/rooms/" + room + "/rates", rates, token, hostel);
+        assertThat(applied.status).as("body: %s", applied.body).isEqualTo(200);
+
+        List<Map<String, Object>> after = getList("/api/v1/rent-records", token, hostel).stream()
+                .filter(r -> resident.toString().equals(String.valueOf(r.get("residentId"))))
+                .toList();
+        java.math.BigDecimal oldPart = after.stream()
+                .filter(r -> r.get("periodEnd").toString().startsWith(today.toString()))
+                .map(r -> new BigDecimal(String.valueOf(r.get("amount")))).findFirst().orElse(null);
+        java.math.BigDecimal newPart = after.stream()
+                .filter(r -> r.get("periodStart").toString().startsWith(today.toString()))
+                .map(r -> new BigDecimal(String.valueOf(r.get("amount")))).findFirst().orElse(null);
+        assertThat(oldPart).as("1 day already stayed at 300").isEqualByComparingTo("300");
+        assertThat(newPart).as("4 days left at 350").isEqualByComparingTo("1400");
+
+        Map<String, Object> detail = get("/api/v1/residents/" + resident, token, hostel).body;
+        assertThat(detail.get("billingMode")).as("still a daily stay").isEqualTo("DAILY");
+    }
+
+    @Test
+    @DisplayName("the owner can set the per-day rate for the days before today")
+    void oldRateOverride() {
+        String token = provisionOwner("sched6-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        UUID room = createRoom(token, hostel, "D-2", 1);
+        List<Map<String, Object>> beds = beds(token, hostel);
+        UUID bed = beds.stream().filter(b -> room.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+        java.time.LocalDate today = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata"));
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Old Rate");
+        body.put("phoneNumber", uniquePhone("87"));
+        body.put("joinedOn", today.minusDays(9).toString());
+        body.put("billingMethod", "JOINING_DATE");
+        body.put("monthlyRent", 6000);
+        body.put("dailyRate", 230);
+        body.put("bedId", bed.toString());
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        Map<String, Object> rates = new HashMap<>();
+        rates.put("monthlyRent", 7200);
+        rates.put("applyToResidents", true);
+        rates.put("rentChange", "SPLIT");
+        rates.put("prorationRate", 240);
+        rates.put("oldRates", Map.of(resident.toString(), 235));
+        Res applied = patch("/api/v1/rooms/" + room + "/rates", rates, token, hostel);
+        assertThat(applied.status).as("body: %s", applied.body).isEqualTo(200);
+
+        List<Map<String, Object>> after = getList("/api/v1/rent-records", token, hostel).stream()
+                .filter(r -> resident.toString().equals(String.valueOf(r.get("residentId")))).toList();
+        java.math.BigDecimal oldPart = after.stream()
+                .filter(r -> r.get("periodEnd").toString().startsWith(today.toString()))
+                .map(r -> new BigDecimal(String.valueOf(r.get("amount")))).findFirst().orElse(null);
+        java.math.BigDecimal newPart = after.stream()
+                .filter(r -> r.get("periodStart").toString().startsWith(today.toString()))
+                .map(r -> new BigDecimal(String.valueOf(r.get("amount")))).findFirst().orElse(null);
+        assertThat(oldPart).as("9 days at the owner's 235").isEqualByComparingTo("2115");
+        assertThat(newPart).as("the rest of the cycle at 240").isEqualByComparingTo("5280");
+    }
+
+    @Test
     @DisplayName("a rounded per-day rate is used for the new part of the split")
     void splitUsesTheRoundedRate() {
         String token = provisionOwner("sched4-" + UUID.randomUUID() + "@test.local");
@@ -134,8 +221,8 @@ class RentTermsScheduleTest extends ApiTestSupport {
     }
 
     @Test
-    @DisplayName("a daily stay is left alone when the room's monthly rent is applied")
-    void dailyStayUntouched() {
+    @DisplayName("a daily stay follows the room's daily rate, not its monthly rent")
+    void dailyStayFollowsTheDailyRateOnly() {
         String token = provisionOwner("sched2-" + UUID.randomUUID() + "@test.local");
         UUID hostel = createHostel(token, 5500);
         UUID room = createRoom(token, hostel, "D-1", 1);
@@ -164,6 +251,13 @@ class RentTermsScheduleTest extends ApiTestSupport {
 
         Res profile = get("/api/v1/residents/" + created.body.get("id"), token, hostel);
         assertThat(new BigDecimal(profile.body.get("dailyRate").toString()))
-                .as("a day rate is untouched by a monthly rent change").isEqualByComparingTo("250");
+                .as("the room's daily rate, not the monthly one").isEqualByComparingTo("300");
+        assertThat(profile.body.get("billingMode")).isEqualTo("DAILY");
+        // his stay re-prices from today: 4 days at 300, nothing at the old 250
+        java.math.BigDecimal charged = getList("/api/v1/rent-records", token, hostel).stream()
+                .filter(r -> String.valueOf(created.body.get("id")).equals(String.valueOf(r.get("residentId"))))
+                .map(r -> new BigDecimal(String.valueOf(r.get("amount"))))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertThat(charged).as("4 days x 300").isEqualByComparingTo("1200");
     }
 }

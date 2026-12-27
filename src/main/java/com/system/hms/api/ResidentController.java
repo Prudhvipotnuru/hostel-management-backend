@@ -451,22 +451,32 @@ public class ResidentController extends ApiSupport {
         // the next cycle boundary, never mid-cycle: the current period is already
         // billed and stays as it is.
         Map<String, Object> rentChange = null;
-        if (request.newMonthlyRent() != null) {
+        if (request.newMonthlyRent() != null || request.newDailyRate() != null) {
             Map<String, Object> terms = jdbc.queryForMap("""
-                    SELECT id, monthly_rent, cycle_day, billing_method FROM resident_rent_terms
+                    SELECT id, monthly_rent, daily_rate, cycle_day, billing_method, billing_mode
+                    FROM resident_rent_terms
                     WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
                     ORDER BY effective_from DESC LIMIT 1
                     """, residentId, hostelId);
             int cycleDay = ((Number) terms.get("cycle_day")).intValue();
+            String billingMode = terms.get("billing_mode") == null ? "MONTHLY" : String.valueOf(terms.get("billing_mode"));
+            boolean daily = "DAILY".equals(billingMode);
             boolean split = "SPLIT".equalsIgnoreCase(request.rentChange() == null ? "" : request.rentChange());
             // SPLIT: the new rent starts the day he moves, and the cycle already
             // billed is cut in two. NEXT_CYCLE: nothing changes until the boundary.
             LocalDate from = split ? today : nextCycleBoundary(today, cycleDay);
+            BigDecimal monthly = daily
+                    ? (terms.get("monthly_rent") == null ? null : new BigDecimal(String.valueOf(terms.get("monthly_rent"))))
+                    : request.newMonthlyRent();
+            BigDecimal dailyRate = daily ? request.newDailyRate() : null;
+            if (daily && dailyRate == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A daily stay needs a new daily rate");
+            }
             UUID newTermsId = rentTermsWriter.scheduleNewRent(hostelId, residentId, from,
-                    request.newMonthlyRent(), (String) terms.get("billing_method"), cycleDay);
+                    monthly, dailyRate, (String) terms.get("billing_method"), cycleDay, billingMode);
             if (split) {
                 rentChange = rentRecordService.splitCycleAtMove(hostelId, residentId, today,
-                        request.newMonthlyRent(), newTermsId);
+                        monthly, newTermsId, dailyRate);
             }
         }
 

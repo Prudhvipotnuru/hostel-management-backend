@@ -7,5 +7,7 @@ import java.util.UUID;
 /** Request body for moving a resident to another bed. */
 public record ChangeRoomRequest(@NotNull UUID bedId, java.math.BigDecimal newMonthlyRent,
                                 // NEXT_CYCLE (default) waits for the cycle; SPLIT changes the rate from the move day
-                                String rentChange) {
+                                String rentChange,
+                                // a daily stay moves on a new daily rate, not a monthly rent
+                                java.math.BigDecimal newDailyRate) {
 }

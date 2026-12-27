@@ -27,6 +27,19 @@ public class RentTermsWriter {
 
     public UUID scheduleNewRent(UUID hostelId, UUID residentId, LocalDate from,
                                 BigDecimal monthlyRent, String billingMethod, int cycleDay) {
+        return scheduleNewRent(hostelId, residentId, from, monthlyRent, null, billingMethod, cycleDay, "MONTHLY");
+    }
+
+    /**
+     * @param dailyRate   the per-day rate to store, or null to derive monthly / 30
+     * @param billingMode MONTHLY or DAILY - a daily stay must not turn monthly
+     */
+    public UUID scheduleNewRent(UUID hostelId, UUID residentId, LocalDate from,
+                                BigDecimal monthlyRent, BigDecimal dailyRate,
+                                String billingMethod, int cycleDay, String billingMode) {
+        BigDecimal rate = dailyRate != null && dailyRate.signum() > 0
+                ? dailyRate
+                : (monthlyRent == null ? null : Proration.derivedRate(monthlyRent));
         // a term that has not started yet is re-dated rather than replaced: a
         // billed record may point at it (a cycle that began today), and deleting
         // it would break that reference
@@ -41,9 +54,9 @@ public class RentTermsWriter {
             jdbc.update("""
                     UPDATE resident_rent_terms
                     SET monthly_rent = ?, daily_rate = ?, billing_method = ?, cycle_day = ?,
-                        effective_from = ?, effective_to = NULL
+                        billing_mode = ?, effective_from = ?, effective_to = NULL
                     WHERE id = ?
-                    """, monthlyRent, Proration.derivedRate(monthlyRent), billingMethod, cycleDay, from, id);
+                    """, monthlyRent, rate, billingMethod, cycleDay, billingMode, from, id);
             // anything still open before `from` ends the day before it starts
             jdbc.update("""
                     UPDATE resident_rent_terms SET effective_to = ?
@@ -57,9 +70,9 @@ public class RentTermsWriter {
                 from.minusDays(1), residentId, hostelId);
         return jdbc.queryForObject("""
                 INSERT INTO resident_rent_terms
-                  (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from)
-                VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
-                """, UUID.class, hostelId, residentId, monthlyRent, Proration.derivedRate(monthlyRent),
-                billingMethod, cycleDay, from);
+                  (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from, billing_mode)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
+                """, UUID.class, hostelId, residentId, monthlyRent, rate,
+                billingMethod, cycleDay, from, billingMode);
     }
 }
