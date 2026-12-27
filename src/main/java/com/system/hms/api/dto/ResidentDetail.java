@@ -23,6 +23,7 @@ public record ResidentDetail(
         UUID bedId,
         String bedLabel,
         String roomNumber,
+        String roomNote,
         BigDecimal monthlyRent,
         BigDecimal dailyRate,
         String billingMode,

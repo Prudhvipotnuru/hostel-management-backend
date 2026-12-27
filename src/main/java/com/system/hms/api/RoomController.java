@@ -234,7 +234,8 @@ public class RoomController extends ApiSupport {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         return jdbc.queryForList("""
                 SELECT b.id, b.bed_label AS "bedLabel", b.status, ro.id AS "roomId",
-                       ro.room_number AS "roomNumber", ro.monthly_rent AS "monthlyRent",
+                       ro.room_number AS "roomNumber", ro.note AS "note",
+                       ro.monthly_rent AS "monthlyRent",
                        ro.daily_rate AS "dailyRate", r.id AS "residentId", r.full_name AS "residentName"
                 FROM beds b JOIN rooms ro ON ro.id = b.room_id
                 LEFT JOIN bed_allocations a ON a.bed_id = b.id AND a.ended_on IS NULL
