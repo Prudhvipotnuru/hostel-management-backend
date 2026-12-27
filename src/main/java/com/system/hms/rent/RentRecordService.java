@@ -290,7 +290,7 @@ public class RentRecordService {
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT r.id, r.period_start::text AS "from", r.period_end::text AS "to",
                        r.due_date::text AS due, r.amount, t.monthly_rent, r.rent_terms_id,
-                       r.record_type AS "type"
+                       t.cycle_day AS cycle_day, r.record_type AS "type"
                 FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
                 WHERE r.resident_id = ? AND r.hostel_id = ?
                   AND r.record_type IN ('CYCLE_RENT', 'PRORATION')
@@ -309,18 +309,46 @@ public class RentRecordService {
         long newDays = totalDays - oldDays;
         BigDecimal was = new BigDecimal(String.valueOf(row.get("amount")));
 
+        String recordType = row.get("type") == null ? "CYCLE_RENT" : String.valueOf(row.get("type"));
+        BigDecimal newRateForCycle = newDailyRate != null ? newDailyRate
+                : (newMonthlyRent == null ? null : Proration.derivedRate(newMonthlyRent));
+        // the billed amount is the real "before": by now the terms row may
+        // already carry the new rent, since it was re-dated a moment ago
+        BigDecimal billedMonthly = "PRORATION".equals(recordType) ? oldMonthly : was;
+        BigDecimal oldRateForCycle = oldDailyRate != null ? oldDailyRate
+                : ("PRORATION".equals(recordType) && totalDays > 0
+                        ? was.divide(BigDecimal.valueOf(totalDays), 4, RoundingMode.HALF_UP)
+                        : (billedMonthly == null ? null : Proration.derivedRate(billedMonthly)));
+
+        // the rent did not actually change - leave the bill alone
+        if (newRateForCycle != null && oldRateForCycle != null
+                && newRateForCycle.compareTo(oldRateForCycle) == 0) {
+            return Map.of("split", false);
+        }
+
         if (oldDays <= 0) {
-            // the cycle started today - the whole period is at the new rent
-            BigDecimal amount = newDailyRate != null
-                    ? newDailyRate.multiply(BigDecimal.valueOf(totalDays)).setScale(2, RoundingMode.HALF_UP)
-                    : Proration.amount(newMonthlyRent, null, totalDays);
+            // the cycle started today - the whole period is at the new rent. A
+            // full cycle costs the monthly rent, not monthly/30 x its day count
+            // a record that starts on the cycle day is a whole month and costs
+            // the monthly rent; a second half left by an earlier split is a part
+            // of a month and is still days x rate
+            int cycleDay = row.get("cycle_day") == null ? 0 : ((Number) row.get("cycle_day")).intValue();
+            boolean fullCycle = "CYCLE_RENT".equals(recordType) && cycleDay > 0
+                    && from.getDayOfMonth() == Math.min(cycleDay, from.lengthOfMonth());
+            BigDecimal amount;
+            if (fullCycle && newMonthlyRent != null) {
+                amount = newMonthlyRent.setScale(2, RoundingMode.HALF_UP);
+            } else if (newDailyRate != null) {
+                amount = newDailyRate.multiply(BigDecimal.valueOf(totalDays)).setScale(2, RoundingMode.HALF_UP);
+            } else {
+                amount = Proration.amount(newMonthlyRent, null, totalDays);
+            }
             jdbc.update("UPDATE rent_records SET amount = ?, rent_terms_id = ?, calculation_details = calculation_details || ?::jsonb WHERE id = ?",
                     amount, newTermsId,
                     "{\"reratedOnMove\": true, \"wasCharged\": " + was.toPlainString() + "}", row.get("id"));
             return splitResult(BigDecimal.ZERO, oldDays, newDays, was, amount);
         }
 
-        String recordType = row.get("type") == null ? "CYCLE_RENT" : String.valueOf(row.get("type"));
         BigDecimal oldAmount;
         if (oldDailyRate != null && oldDailyRate.signum() > 0) {
             oldAmount = oldDailyRate.multiply(BigDecimal.valueOf(oldDays)).setScale(2, RoundingMode.HALF_UP);
@@ -330,7 +358,7 @@ public class RentRecordService {
             BigDecimal perDay = was.divide(BigDecimal.valueOf(totalDays), 4, RoundingMode.HALF_UP);
             oldAmount = perDay.multiply(BigDecimal.valueOf(oldDays)).setScale(2, RoundingMode.HALF_UP);
         } else {
-            oldAmount = Proration.amount(oldMonthly, null, oldDays);
+            oldAmount = Proration.amount(billedMonthly, null, oldDays);
         }
         BigDecimal newAmount = newDailyRate != null
                 ? newDailyRate.multiply(BigDecimal.valueOf(newDays)).setScale(2, RoundingMode.HALF_UP)

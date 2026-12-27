@@ -464,7 +464,9 @@ public class ResidentController extends ApiSupport {
             boolean split = "SPLIT".equalsIgnoreCase(request.rentChange() == null ? "" : request.rentChange());
             // SPLIT: the new rent starts the day he moves, and the cycle already
             // billed is cut in two. NEXT_CYCLE: nothing changes until the boundary.
-            LocalDate from = split ? today : nextCycleBoundary(today, cycleDay);
+            // a daily stay has no cycle boundary: its new rate starts today
+            boolean startsToday = split || daily;
+            LocalDate from = startsToday ? today : nextCycleBoundary(today, cycleDay);
             BigDecimal monthly = daily
                     ? (terms.get("monthly_rent") == null ? null : new BigDecimal(String.valueOf(terms.get("monthly_rent"))))
                     : request.newMonthlyRent();
@@ -474,7 +476,7 @@ public class ResidentController extends ApiSupport {
             }
             UUID newTermsId = rentTermsWriter.scheduleNewRent(hostelId, residentId, from,
                     monthly, dailyRate, (String) terms.get("billing_method"), cycleDay, billingMode);
-            if (split) {
+            if (startsToday) {
                 rentChange = rentRecordService.splitCycleAtMove(hostelId, residentId, today,
                         monthly, newTermsId, dailyRate);
             }

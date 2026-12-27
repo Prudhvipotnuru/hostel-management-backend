@@ -100,7 +100,7 @@ class RoomChangeSplitTest extends ApiTestSupport {
         List<Map<String, Object>> after = cycles(token, hostel, resident);
         assertThat(after).as("one cycle, re-rated - not an empty half").hasSize(1);
         assertThat(new BigDecimal(after.get(0).get("amount").toString()))
-                .as("the whole period at the new rent").isEqualByComparingTo("9300");
+                .as("a full cycle costs the monthly rent, not monthly/30 x 31").isEqualByComparingTo("9000");
     }
 
     @Test
@@ -223,6 +223,89 @@ class RoomChangeSplitTest extends ApiTestSupport {
                 .findFirst().orElseThrow();
         assertThat(oldPart).as("9 days at 230, the rate he was billed").isEqualByComparingTo("2070");
         assertThat(newPart).as("10 days at 240").isEqualByComparingTo("2400");
+    }
+
+    @Test
+    @DisplayName("a rent that does not change leaves the bill alone")
+    void sameRentIsANoOp() {
+        String token = provisionOwner("spl6-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        UUID roomA = createRoom(token, hostel, "A-6", 1);
+        UUID roomB = createRoom(token, hostel, "B-6", 1);
+        List<Map<String, Object>> beds = beds(token, hostel);
+        UUID bedA = beds.stream().filter(b -> roomA.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+        UUID bedB = beds.stream().filter(b -> roomB.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Same Rent");
+        body.put("phoneNumber", uniquePhone("76"));
+        body.put("joinedOn", today.minusDays(10).toString());
+        body.put("billingMethod", "JOINING_DATE");
+        body.put("monthlyRent", 6000);
+        body.put("bedId", bedA.toString());
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        Map<String, Object> move = new HashMap<>();
+        move.put("bedId", bedB.toString());
+        move.put("newMonthlyRent", 6000);
+        move.put("rentChange", "SPLIT");
+        Res res = post("/api/v1/residents/" + resident + "/room-changes", move, token, hostel);
+        assertThat(res.status).as("body: %s", res.body).isEqualTo(200);
+
+        List<Map<String, Object>> after = cycles(token, hostel, resident);
+        assertThat(after).as("no pointless split").hasSize(1);
+        assertThat(new BigDecimal(after.get(0).get("amount").toString()))
+                .as("still exactly the month's rent").isEqualByComparingTo("6000");
+    }
+
+    @Test
+    @DisplayName("a second move the same day re-rates the part month, not a whole one")
+    void secondMoveReRatesThePartMonth() {
+        String token = provisionOwner("spl7-" + UUID.randomUUID() + "@test.local");
+        UUID hostel = createHostel(token, 5500);
+        UUID roomA = createRoom(token, hostel, "A-7", 1);
+        UUID roomB = createRoom(token, hostel, "B-7", 1);
+        UUID roomC = createRoom(token, hostel, "C-7", 1);
+        List<Map<String, Object>> beds = beds(token, hostel);
+        java.util.function.Function<UUID, UUID> bedOf = room -> beds.stream()
+                .filter(b -> room.toString().equals(String.valueOf(b.get("roomId"))))
+                .map(b -> UUID.fromString(b.get("id").toString())).findFirst().orElseThrow();
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("fullName", "Two Moves");
+        body.put("phoneNumber", uniquePhone("77"));
+        body.put("joinedOn", today.minusDays(10).toString());
+        body.put("billingMethod", "JOINING_DATE");
+        body.put("monthlyRent", 6000);
+        body.put("bedId", bedOf.apply(roomA).toString());
+        UUID resident = UUID.fromString(post("/api/v1/residents", body, token, hostel).body.get("id").toString());
+
+        Map<String, Object> first = new HashMap<>();
+        first.put("bedId", bedOf.apply(roomB).toString());
+        first.put("newMonthlyRent", 7200);
+        first.put("rentChange", "SPLIT");
+        post("/api/v1/residents/" + resident + "/room-changes", first, token, hostel);
+
+        Map<String, Object> second = new HashMap<>();
+        second.put("bedId", bedOf.apply(roomC).toString());
+        second.put("newMonthlyRent", 7800);
+        second.put("rentChange", "SPLIT");
+        post("/api/v1/residents/" + resident + "/room-changes", second, token, hostel);
+
+        List<Map<String, Object>> after = cycles(token, hostel, resident);
+        assertThat(after).hasSize(2);
+        BigDecimal total = after.stream().map(r -> new BigDecimal(String.valueOf(r.get("amount"))))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        long totalDays = java.time.temporal.ChronoUnit.DAYS.between(today.minusDays(10),
+                today.minusDays(10).plusMonths(1));
+        BigDecimal expected = new BigDecimal("6000").divide(BigDecimal.valueOf(30), 4, java.math.RoundingMode.HALF_UP)
+                .multiply(BigDecimal.valueOf(10))
+                .add(new BigDecimal("7800").divide(BigDecimal.valueOf(30), 4, java.math.RoundingMode.HALF_UP)
+                        .multiply(BigDecimal.valueOf(totalDays - 10)))
+                .setScale(2, java.math.RoundingMode.HALF_UP);
+        assertThat(total).as("10 days at 200 + the rest at 260, never a double month").isEqualByComparingTo(expected);
     }
 
     @Test
