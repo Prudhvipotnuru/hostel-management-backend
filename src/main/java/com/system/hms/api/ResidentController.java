@@ -477,8 +477,9 @@ public class ResidentController extends ApiSupport {
             UUID newTermsId = rentTermsWriter.scheduleNewRent(hostelId, residentId, from,
                     monthly, dailyRate, (String) terms.get("billing_method"), cycleDay, billingMode);
             if (startsToday) {
+                BigDecimal perDay = daily ? dailyRate : request.prorationRate();
                 rentChange = rentRecordService.splitCycleAtMove(hostelId, residentId, today,
-                        monthly, newTermsId, dailyRate);
+                        monthly, newTermsId, perDay, daily ? null : request.oldRate());
             }
         }
 
