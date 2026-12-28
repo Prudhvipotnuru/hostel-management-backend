@@ -263,6 +263,22 @@ class CheckoutSettlementFlowTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("the owner can charge what he likes for the stay")
+    void chargeOverride() {
+        Setup s = setup("charge", false);
+        UUID resident = checkIn(s, "Negotiated", 9, null);
+
+        Map<String, Object> preview = get("/api/v1/residents/" + resident + "/checkout-preview?on=" + TODAY
+                + "&charge=3000", s.token(), s.hostel()).body;
+        assertThat(dec(preview.get("rentBilled"))).as("preview follows the charge").isEqualByComparingTo("3000");
+        assertThat(dec(preview.get("amountDue"))).isEqualByComparingTo("3000");
+
+        checkout(s, resident, Map.of("checkedOutOn", TODAY.toString(), "chargeAmount", 3000));
+        assertThat(rent(resident, s.hostel())).as("9 days would be 1800 - he charged 3000")
+                .isEqualByComparingTo("3000");
+    }
+
+    @Test
     @DisplayName("the preview shows the settlement and writes nothing")
     void previewWritesNothing() {
         Setup s = setup("prev", true);

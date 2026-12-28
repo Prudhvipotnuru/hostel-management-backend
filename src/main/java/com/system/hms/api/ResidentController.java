@@ -391,7 +391,8 @@ public class ResidentController extends ApiSupport {
     @GetMapping("/residents/{residentId}/checkout-preview")
     public Map<String, Object> checkoutPreview(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
                                                @PathVariable UUID residentId,
-                                               @RequestParam(required = false) LocalDate on) {
+                                               @RequestParam(required = false) LocalDate on,
+                                               @RequestParam(required = false) BigDecimal charge) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         requireResident(hostelId, residentId, true);
         LocalDate checkoutOn = on == null ? LocalDate.now(IST) : on;
@@ -399,7 +400,7 @@ public class ResidentController extends ApiSupport {
 
         Map<String, Object> preview = tx.execute(status -> {
             Map<String, Object> settled = rentRecordService.settleAtCheckout(hostelId, residentId, checkoutOn,
-                    null, null, null, null);
+                    null, null, null, null, charge);
             Map<String, Object> out = new java.util.LinkedHashMap<>(settled);
             BigDecimal rent = jdbc.queryForObject(
                     "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
@@ -449,7 +450,7 @@ public class ResidentController extends ApiSupport {
         // charge only the days he was actually there, and close the account:
         // unused rent is refunded or kept as a charge
         Map<String, Object> settlement = rentRecordService.settleAtCheckout(hostelId, residentId, checkoutOn,
-                refundUnused, request.refundAmount(), refundMethod, ownerId(auth));
+                refundUnused, request.refundAmount(), refundMethod, ownerId(auth), request.chargeAmount());
 
         Map<String, Object> deposit = settleDeposit(auth, hostelId, residentId, checkoutOn, request);
 
