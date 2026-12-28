@@ -120,18 +120,20 @@ public class RentController extends ApiSupport {
         if (ended != 1) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Could not find the current rent terms");
         }
+        // the per-day rate is optional: a caller that only changes the monthly
+        // rent gets monthly / 30 rather than a NOT NULL failure
+        BigDecimal derivedRate = com.system.hms.rent.Proration.derivedRate(request.monthlyRent());
+        BigDecimal rateUsed = request.dailyRate() != null ? request.dailyRate() : derivedRate;
         // a daily stay stays daily - the terms change only moves its numbers
         UUID termsId = jdbc.queryForObject("""
                 INSERT INTO resident_rent_terms
                   (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from, billing_mode)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
-                """, UUID.class, hostelId, residentId, request.monthlyRent(), request.dailyRate(),
+                """, UUID.class, hostelId, residentId, request.monthlyRent(), rateUsed,
                 method, cycleDay, effectiveFrom, billingMode == null ? "MONTHLY" : billingMode);
         LocalDate boundary = cycleDate(YearMonth.from(effectiveFrom), cycleDay);
         if (boundary.isBefore(effectiveFrom)) boundary = cycleDate(YearMonth.from(effectiveFrom).plusMonths(1), cycleDay);
         long transitionDays = ChronoUnit.DAYS.between(effectiveFrom, boundary);
-        BigDecimal derivedRate = com.system.hms.rent.Proration.derivedRate(request.monthlyRent());
-        BigDecimal rateUsed = request.dailyRate() != null ? request.dailyRate() : derivedRate;
         BigDecimal transitionAmount = com.system.hms.rent.Proration.amount(request.monthlyRent(), rateUsed, transitionDays);
         Map<String, Object> changed = new java.util.LinkedHashMap<>();
         changed.put("rentTermsId", termsId);
