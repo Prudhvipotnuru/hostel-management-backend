@@ -421,31 +421,47 @@ public class ResidentController extends ApiSupport {
             out.put("depositHeld", depositHeld(hostelId, residentId));
             // every charge still owed, oldest first, so the dialog can show what
             // makes up the rent: "18 Dec - 26 Dec 1,890" + "27 Dec 210"
-            out.put("lines", jdbc.query("""
-                    WITH ordered AS (
-                        SELECT r.period_start::text AS "from", r.period_end::text AS "to",
-                               r.amount, r.record_type AS "type", r.due_date, r.created_at, r.id,
-                               COALESCE(sum(r.amount) OVER (
-                                   ORDER BY r.due_date, r.period_start, r.created_at, r.id
-                                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
-                               ), 0) AS prior
-                        FROM rent_records r
-                        WHERE r.resident_id = ? AND r.hostel_id = ?
-                          AND r.record_type IN ('CYCLE_RENT', 'PRORATION')
-                    )
-                    SELECT "from", "to", amount, "type" FROM ordered
-                    WHERE amount > LEAST(amount, GREATEST(? - prior, 0))
-                    ORDER BY "from"
-                    """, (rs, rowNum) -> {
-                Map<String, Object> line = new java.util.LinkedHashMap<>();
-                line.put("from", rs.getString("from"));
-                line.put("to", rs.getString("to"));
-                line.put("amount", rs.getBigDecimal("amount"));
-                line.put("recordType", rs.getString("type"));
-                // the charge this checkout settles is the one the owner may edit
-                line.put("settled", rs.getString("to").equals(checkoutOn.toString()));
-                return line;
-            }, residentId, hostelId, paid));
+            // the charges of the cycle being settled, one line each: a cycle
+            // split by a rent change is two lines, and both belong to the bill
+            // whether he has paid them or not
+            List<Map<String, Object>> records = jdbc.queryForList("""
+                    SELECT r.period_start::text AS "from", r.period_end::text AS "to",
+                           r.amount, r.record_type AS "type", t.cycle_day
+                    FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
+                    WHERE r.resident_id = ? AND r.hostel_id = ?
+                      AND r.record_type IN ('CYCLE_RENT', 'PRORATION')
+                    ORDER BY r.period_start
+                    """, residentId, hostelId);
+            int settledIdx = -1;
+            for (int i = 0; i < records.size(); i++) {
+                if (checkoutOn.toString().equals(String.valueOf(records.get(i).get("to")))) settledIdx = i;
+            }
+            List<Map<String, Object>> lines = new java.util.ArrayList<>();
+            if (settledIdx >= 0) {
+                // walk back through the split halves to the start of the cycle
+                int first = settledIdx;
+                while (first > 0) {
+                    LocalDate startOfRecord = LocalDate.parse(String.valueOf(records.get(first).get("from")));
+                    Object cd = records.get(first).get("cycle_day");
+                    int cycleDay = cd == null ? 0 : ((Number) cd).intValue();
+                    boolean cycleStart = cycleDay > 0
+                            && startOfRecord.getDayOfMonth() == Math.min(cycleDay, startOfRecord.lengthOfMonth());
+                    if (cycleStart) break;
+                    first--;
+                }
+                for (int i = first; i <= settledIdx; i++) {
+                    Map<String, Object> record = records.get(i);
+                    Map<String, Object> line = new java.util.LinkedHashMap<>();
+                    line.put("from", record.get("from"));
+                    line.put("to", record.get("to"));
+                    line.put("amount", record.get("amount"));
+                    line.put("recordType", record.get("type"));
+                    // the charge this checkout settles is the one the owner may edit
+                    line.put("settled", i == settledIdx);
+                    lines.add(line);
+                }
+            }
+            out.put("lines", lines);
             status.setRollbackOnly();
             return out;
         });
