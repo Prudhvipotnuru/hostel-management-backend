@@ -425,13 +425,22 @@ public class ResidentController extends ApiSupport {
             // split by a rent change is two lines, and both belong to the bill
             // whether he has paid them or not
             List<Map<String, Object>> records = jdbc.queryForList("""
-                    SELECT r.period_start::text AS "from", r.period_end::text AS "to",
-                           r.amount, r.record_type AS "type", t.cycle_day
-                    FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
-                    WHERE r.resident_id = ? AND r.hostel_id = ?
-                      AND r.record_type IN ('CYCLE_RENT', 'PRORATION')
-                    ORDER BY r.period_start
-                    """, residentId, hostelId);
+                    WITH ordered AS (
+                        SELECT r.period_start::text AS "from", r.period_end::text AS "to",
+                               r.amount, r.record_type AS "type", t.cycle_day,
+                               COALESCE(sum(r.amount) OVER (
+                                   ORDER BY r.due_date, r.period_start, r.created_at, r.id
+                                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                               ), 0) AS prior
+                        FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
+                        WHERE r.resident_id = ? AND r.hostel_id = ?
+                          AND r.record_type IN ('CYCLE_RENT', 'PRORATION')
+                    )
+                    SELECT "from", "to", amount, "type", cycle_day,
+                           amount - LEAST(amount, GREATEST(? - prior, 0)) AS outstanding
+                    FROM ordered
+                    ORDER BY "from"
+                    """, residentId, hostelId, paid);
             int settledIdx = -1;
             for (int i = 0; i < records.size(); i++) {
                 if (checkoutOn.toString().equals(String.valueOf(records.get(i).get("to")))) settledIdx = i;
@@ -456,6 +465,8 @@ public class ResidentController extends ApiSupport {
                     line.put("to", record.get("to"));
                     line.put("amount", record.get("amount"));
                     line.put("recordType", record.get("type"));
+                    // what is still unpaid on this charge, oldest paid first
+                    line.put("outstanding", record.get("outstanding"));
                     // the charge this checkout settles is the one the owner may edit
                     line.put("settled", i == settledIdx);
                     lines.add(line);

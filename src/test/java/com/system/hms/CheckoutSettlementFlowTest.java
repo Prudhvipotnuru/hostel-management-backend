@@ -297,6 +297,37 @@ class CheckoutSettlementFlowTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("older dues are told apart from the bill being settled, and paid old bills are not dues")
+    void earlierDues() {
+        Setup s = setup("earlier", false);
+        Map<String, Object> extra = new HashMap<>();
+        extra.put("billingMethod", "FIRST_OF_MONTH");
+        extra.put("joinedOn", TODAY.minusDays(40).toString());
+        UUID resident = checkIn(s, "Old Dues", 40, extra);
+
+        // the proration before the cycle is an earlier charge, unpaid
+        Map<String, Object> before = get("/api/v1/residents/" + resident + "/checkout-preview?on=" + TODAY,
+                s.token(), s.hostel()).body;
+        List<Map<String, Object>> lines = (List<Map<String, Object>>) before.get("lines");
+        BigDecimal lineOwed = lines.stream().map(l -> dec(l.get("outstanding")))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        BigDecimal earlier = dec(before.get("amountDue")).subtract(lineOwed);
+        assertThat(earlier).as("the earlier charge is what is owed beyond the lines").isGreaterThan(BigDecimal.ZERO);
+
+        // pay exactly the earlier charge: it stops being dues, the lines still are
+        pay(s, resident, earlier.doubleValue());
+        Map<String, Object> after = get("/api/v1/residents/" + resident + "/checkout-preview?on=" + TODAY,
+                s.token(), s.hostel()).body;
+        List<Map<String, Object>> linesAfter = (List<Map<String, Object>>) after.get("lines");
+        BigDecimal lineOwedAfter = linesAfter.stream().map(l -> dec(l.get("outstanding")))
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertThat(dec(after.get("amountDue")).subtract(lineOwedAfter))
+                .as("nothing older is owed now").isEqualByComparingTo("0");
+        assertThat(lineOwedAfter).as("the bill being settled is still owed")
+                .isEqualByComparingTo(dec(after.get("nowCharged")));
+    }
+
+    @Test
     @DisplayName("the preview shows the settlement and writes nothing")
     void previewWritesNothing() {
         Setup s = setup("prev", true);
