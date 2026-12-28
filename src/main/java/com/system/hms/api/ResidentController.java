@@ -419,6 +419,33 @@ public class ResidentController extends ApiSupport {
             out.put("amountDue", billed.subtract(paid).max(BigDecimal.ZERO));
             out.put("unusedRent", paid.subtract(billed).max(BigDecimal.ZERO));
             out.put("depositHeld", depositHeld(hostelId, residentId));
+            // every charge still owed, oldest first, so the dialog can show what
+            // makes up the rent: "18 Dec - 26 Dec 1,890" + "27 Dec 210"
+            out.put("lines", jdbc.query("""
+                    WITH ordered AS (
+                        SELECT r.period_start::text AS "from", r.period_end::text AS "to",
+                               r.amount, r.record_type AS "type", r.due_date, r.created_at, r.id,
+                               COALESCE(sum(r.amount) OVER (
+                                   ORDER BY r.due_date, r.period_start, r.created_at, r.id
+                                   ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                               ), 0) AS prior
+                        FROM rent_records r
+                        WHERE r.resident_id = ? AND r.hostel_id = ?
+                          AND r.record_type IN ('CYCLE_RENT', 'PRORATION')
+                    )
+                    SELECT "from", "to", amount, "type" FROM ordered
+                    WHERE amount > LEAST(amount, GREATEST(? - prior, 0))
+                    ORDER BY "from"
+                    """, (rs, rowNum) -> {
+                Map<String, Object> line = new java.util.LinkedHashMap<>();
+                line.put("from", rs.getString("from"));
+                line.put("to", rs.getString("to"));
+                line.put("amount", rs.getBigDecimal("amount"));
+                line.put("recordType", rs.getString("type"));
+                // the charge this checkout settles is the one the owner may edit
+                line.put("settled", rs.getString("to").equals(checkoutOn.toString()));
+                return line;
+            }, residentId, hostelId, paid));
             status.setRollbackOnly();
             return out;
         });

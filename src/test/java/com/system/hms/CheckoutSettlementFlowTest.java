@@ -279,6 +279,29 @@ class CheckoutSettlementFlowTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("the preview lists the rent lines that make up what he owes")
+    void previewLines() {
+        Setup s = setup("lines", false);
+        // joined 8 days ago, cycle on the 26th: a proration, then the cycle
+        Map<String, Object> extra = new HashMap<>();
+        extra.put("billingMethod", "CUSTOM_DAY");
+        extra.put("cycleDay", 26);
+        UUID resident = checkIn(s, "Lines", 8, extra);
+
+        Map<String, Object> preview = get("/api/v1/residents/" + resident + "/checkout-preview?on=" + TODAY,
+                s.token(), s.hostel()).body;
+        List<Map<String, Object>> lines = (List<Map<String, Object>>) preview.get("lines");
+
+        assertThat(lines).as("the earlier part month and the days of this cycle").hasSize(2);
+        assertThat(dec(lines.get(0).get("amount"))).as("proration 8 days of 6000 at its own rate")
+                .isGreaterThan(BigDecimal.ZERO);
+        assertThat(lines.get(1).get("settled")).as("the charge this checkout settles is the last one").isEqualTo(true);
+        assertThat(lines.get(0).get("settled")).isEqualTo(false);
+        BigDecimal sum = lines.stream().map(l -> dec(l.get("amount"))).reduce(BigDecimal.ZERO, BigDecimal::add);
+        assertThat(sum).as("the lines add up to what is owed").isEqualByComparingTo(dec(preview.get("amountDue")));
+    }
+
+    @Test
     @DisplayName("the preview shows the settlement and writes nothing")
     void previewWritesNothing() {
         Setup s = setup("prev", true);
