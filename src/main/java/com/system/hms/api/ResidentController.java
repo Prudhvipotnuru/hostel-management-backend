@@ -387,16 +387,22 @@ public class ResidentController extends ApiSupport {
 
     private static final java.time.ZoneId IST = java.time.ZoneId.of("Asia/Kolkata");
 
-    /** What the settlement would be, without writing anything: run it, then roll back. */
+    /**
+     * What the settlement would be, without writing anything: it runs the real
+     * settlement inside a transaction and rolls it back, so the preview can
+     * never drift from what the checkout will do. Keep it that way - do not
+     * call settleAtCheckout from here without the rollback.
+     */
     @GetMapping("/residents/{residentId}/checkout-preview")
     public Map<String, Object> checkoutPreview(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
                                                @PathVariable UUID residentId,
                                                @RequestParam(required = false) LocalDate on,
                                                @RequestParam(required = false) BigDecimal charge) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
-        requireResident(hostelId, residentId, true);
+        requireActiveResident(hostelId, residentId);
         LocalDate checkoutOn = on == null ? LocalDate.now(IST) : on;
         requireCheckoutDate(hostelId, residentId, checkoutOn);
+        requireChargeNotNegative(charge);
 
         Map<String, Object> preview = tx.execute(status -> {
             Map<String, Object> settled = rentRecordService.settleAtCheckout(hostelId, residentId, checkoutOn,
@@ -484,9 +490,10 @@ public class ResidentController extends ApiSupport {
     public Map<String, Object> checkOut(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
                                          @PathVariable UUID residentId, @Valid @RequestBody CheckoutRequest request) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
-        requireResident(hostelId, residentId, true);
+        requireActiveResident(hostelId, residentId);
         LocalDate checkoutOn = request.checkedOutOn();
         requireCheckoutDate(hostelId, residentId, checkoutOn);
+        requireChargeNotNegative(request.chargeAmount());
 
         jdbc.update("UPDATE bed_allocations SET ended_on = ? WHERE resident_id = ? AND hostel_id = ? AND ended_on IS NULL",
                 checkoutOn, residentId, hostelId);
@@ -575,6 +582,29 @@ public class ResidentController extends ApiSupport {
                   (hostel_id, resident_id, transaction_type, amount, transaction_date, reason, recorded_by_owner_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?)
                 """, hostelId, residentId, type, amount, on, reason, ownerId);
+    }
+
+    /**
+     * The resident has to exist and still be living here. Saying "not found"
+     * for someone who checked out reads like a bug, so say what happened.
+     */
+    private void requireActiveResident(UUID hostelId, UUID residentId) {
+        List<Map<String, Object>> rows = jdbc.queryForList(
+                "SELECT status FROM residents WHERE id = ? AND hostel_id = ?", residentId, hostelId);
+        if (rows.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Resident not found");
+        }
+        if (!"ACTIVE".equals(String.valueOf(rows.get(0).get("status")))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "This resident has already checked out.");
+        }
+    }
+
+    /** What the owner charges for the stay: nothing, or a positive amount. */
+    private void requireChargeNotNegative(BigDecimal charge) {
+        if (charge != null && charge.signum() < 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "The rent to charge can't be negative.");
+        }
     }
 
     /** Checkout is a date that has happened: not in the future, not before he joined. */
