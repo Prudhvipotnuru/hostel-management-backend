@@ -83,14 +83,14 @@ class PaymentValidationTest extends ApiTestSupport {
     }
 
     @Test
-    @DisplayName("a payment to a resident who has checked out is refused")
+    @DisplayName("a resident who has checked out can still clear what he owes")
     void checkedOut() {
         UUID resident = checkIn(token, hostelId, "Left Already", uniquePhone("94"), null, 5500);
         post("/api/v1/residents/" + resident + "/checkouts",
                 Map.of("checkedOutOn", LocalDate.now().toString()), token, hostelId);
         Res res = post("/api/v1/payments",
                 payment(resident, 100, LocalDate.now().toString(), "UPI"), token, hostelId);
-        assertThat(res.status).as("body: %s", res.body).isEqualTo(400);
+        assertThat(res.status).as("dues stay payable after checkout: %s", res.body).isEqualTo(201);
     }
 
     @Test

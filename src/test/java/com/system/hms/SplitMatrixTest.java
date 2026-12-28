@@ -174,8 +174,13 @@ class SplitMatrixTest extends ApiTestSupport {
                                 LocalDate.parse(String.valueOf(r.get("periodEnd"))));
                         BigDecimal expected = newRate.multiply(BigDecimal.valueOf(days))
                                 .setScale(2, RoundingMode.HALF_UP);
+                        // a whole cycle re-rated from its first day costs exactly the
+                        // monthly rent, not 30 days' worth of a 31-day month
+                        if (days >= 28 && "CYCLE_RENT".equals(String.valueOf(r.get("recordType")))) {
+                            expected = BigDecimal.valueOf(newRent).setScale(2, RoundingMode.HALF_UP);
+                        }
                         assertThat(dec(r.get("amount")))
-                                .as("today onwards: %d days at %s", days, newRate)
+                                .as("today onwards: %d days at %s | records %s", days, newRate, after.stream().map(x -> x.get("periodStart") + "->" + x.get("periodEnd") + " " + x.get("amount") + " " + x.get("recordType")).toList())
                                 .isEqualByComparingTo(expected);
                     }
                 }

@@ -19,6 +19,8 @@ public record RentRecord(
         LocalDate periodEnd,
         LocalDate dueDate,
         String recordType,
+        // what kind of adjustment or split this is, when the record carries one
+        String kind,
         BigDecimal amount,
         BigDecimal amountPaid,
         BigDecimal outstanding,

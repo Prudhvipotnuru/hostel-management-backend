@@ -14,6 +14,8 @@ import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.util.Set;
 import java.time.LocalDate;
 import java.time.YearMonth;
 import java.time.ZoneId;
@@ -31,13 +33,16 @@ public class ResidentController extends ApiSupport {
     private final JdbcTemplate jdbc;
     private final RentRecordService rentRecordService;
     private final com.system.hms.rent.RentTermsWriter rentTermsWriter;
+    private final org.springframework.transaction.support.TransactionTemplate tx;
 
     public ResidentController(JdbcTemplate jdbc, RentRecordService rentRecordService, HostelAccess hostelAccess,
-                              com.system.hms.rent.RentTermsWriter rentTermsWriter) {
+                              com.system.hms.rent.RentTermsWriter rentTermsWriter,
+                              org.springframework.transaction.PlatformTransactionManager transactions) {
         super(hostelAccess);
         this.jdbc = jdbc;
         this.rentRecordService = rentRecordService;
         this.rentTermsWriter = rentTermsWriter;
+        this.tx = new org.springframework.transaction.support.TransactionTemplate(transactions);
     }
 
     @GetMapping("/residents")
@@ -380,27 +385,156 @@ public class ResidentController extends ApiSupport {
                 """, residentId);
     }
 
+    private static final java.time.ZoneId IST = java.time.ZoneId.of("Asia/Kolkata");
+
+    /** What the settlement would be, without writing anything: run it, then roll back. */
+    @GetMapping("/residents/{residentId}/checkout-preview")
+    public Map<String, Object> checkoutPreview(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
+                                               @PathVariable UUID residentId,
+                                               @RequestParam(required = false) LocalDate on) {
+        UUID hostelId = ownedHostel(auth, hostelHeader);
+        requireResident(hostelId, residentId, true);
+        LocalDate checkoutOn = on == null ? LocalDate.now(IST) : on;
+        requireCheckoutDate(hostelId, residentId, checkoutOn);
+
+        Map<String, Object> preview = tx.execute(status -> {
+            Map<String, Object> settled = rentRecordService.settleAtCheckout(hostelId, residentId, checkoutOn,
+                    null, null, null, null);
+            Map<String, Object> out = new java.util.LinkedHashMap<>(settled);
+            BigDecimal rent = jdbc.queryForObject(
+                    "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
+                    BigDecimal.class, residentId, hostelId);
+            BigDecimal paid = jdbc.queryForObject(
+                    "SELECT COALESCE(sum(amount), 0) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?",
+                    BigDecimal.class, residentId, hostelId);
+            // the preview settled with "keep", so the rent total carries the
+            // retained charge - report what was billed for the stay itself
+            BigDecimal retained = settled.get("retainedUnusedRent") == null
+                    ? BigDecimal.ZERO : new BigDecimal(String.valueOf(settled.get("retainedUnusedRent")));
+            BigDecimal billed = rent.subtract(retained);
+            out.put("checkedOutOn", checkoutOn);
+            out.put("rentBilled", billed);
+            out.put("totalPaid", paid);
+            out.put("amountDue", billed.subtract(paid).max(BigDecimal.ZERO));
+            out.put("unusedRent", paid.subtract(billed).max(BigDecimal.ZERO));
+            out.put("depositHeld", depositHeld(hostelId, residentId));
+            status.setRollbackOnly();
+            return out;
+        });
+        return preview;
+    }
+
     @PostMapping("/residents/{residentId}/checkouts")
     @Transactional
     public Map<String, Object> checkOut(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
                                          @PathVariable UUID residentId, @Valid @RequestBody CheckoutRequest request) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         requireResident(hostelId, residentId, true);
-        jdbc.update("UPDATE bed_allocations SET ended_on = ? WHERE resident_id = ? AND hostel_id = ? AND ended_on IS NULL",
-                request.checkedOutOn(), residentId, hostelId);
-        jdbc.update("UPDATE residents SET status = 'CHECKED_OUT', checked_out_on = ?, updated_at = now() WHERE id = ?",
-                request.checkedOutOn(), residentId);
+        LocalDate checkoutOn = request.checkedOutOn();
+        requireCheckoutDate(hostelId, residentId, checkoutOn);
 
-        // charge only the days he was actually there
-        Map<String, Object> settlement = rentRecordService.settleAtCheckout(hostelId, residentId, request.checkedOutOn());
+        jdbc.update("UPDATE bed_allocations SET ended_on = ? WHERE resident_id = ? AND hostel_id = ? AND ended_on IS NULL",
+                checkoutOn, residentId, hostelId);
+        jdbc.update("UPDATE residents SET status = 'CHECKED_OUT', checked_out_on = ?, updated_at = now() WHERE id = ?",
+                checkoutOn, residentId);
+
+        boolean refundUnused = "REFUND".equalsIgnoreCase(request.unusedRent() == null ? "" : request.unusedRent().trim());
+        String refundMethod = request.refundMethod() == null || request.refundMethod().isBlank()
+                ? "CASH" : request.refundMethod().trim().toUpperCase();
+        if (!Set.of("CASH", "UPI", "BANK_TRANSFER").contains(refundMethod)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Unknown refund method. Use CASH, UPI or BANK_TRANSFER.");
+        }
+
+        // charge only the days he was actually there, and close the account:
+        // unused rent is refunded or kept as a charge
+        Map<String, Object> settlement = rentRecordService.settleAtCheckout(hostelId, residentId, checkoutOn,
+                refundUnused, request.refundAmount(), refundMethod, ownerId(auth));
+
+        Map<String, Object> deposit = settleDeposit(auth, hostelId, residentId, checkoutOn, request);
 
         Map<String, Object> out = new java.util.LinkedHashMap<>();
         out.put("residentId", residentId);
         out.put("status", "CHECKED_OUT");
-        out.put("checkedOutOn", request.checkedOutOn());
+        out.put("checkedOutOn", checkoutOn);
         out.put("rentDuesRemainPayable", true);
         out.put("settlement", settlement);
+        out.put("deposit", deposit);
         return out;
+    }
+
+    /** The deposit side of a checkout: clear dues, deduct for damages, leave the rest refundable. */
+    private Map<String, Object> settleDeposit(Authentication auth, UUID hostelId, UUID residentId,
+                                              LocalDate checkoutOn, CheckoutRequest request) {
+        Map<String, Object> out = new java.util.LinkedHashMap<>();
+        BigDecimal held = BigDecimal.ZERO;
+        BigDecimal applied = BigDecimal.ZERO;
+        BigDecimal deducted = BigDecimal.ZERO;
+        if (features(auth).contains(com.system.hms.support.FeatureKeys.SECURITY_DEPOSITS)) {
+            held = depositHeld(hostelId, residentId);
+            BigDecimal rent = jdbc.queryForObject(
+                    "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
+                    BigDecimal.class, residentId, hostelId);
+            BigDecimal paid = jdbc.queryForObject(
+                    "SELECT COALESCE(sum(amount), 0) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?",
+                    BigDecimal.class, residentId, hostelId);
+            BigDecimal due = rent.subtract(paid).max(BigDecimal.ZERO);
+
+            if (Boolean.TRUE.equals(request.useDepositForDues()) && due.signum() > 0 && held.signum() > 0) {
+                applied = due.min(held).setScale(2, RoundingMode.HALF_UP);
+                depositTransaction(hostelId, residentId, "DEDUCTION", applied, checkoutOn,
+                        "Adjusted against rent dues at checkout", ownerId(auth));
+                jdbc.update("""
+                        INSERT INTO rent_payments
+                          (hostel_id, resident_id, amount, payment_date, method, note, recorded_by_owner_id)
+                        VALUES (?, ?, ?, ?, 'DEPOSIT', ?, ?)
+                        """, hostelId, residentId, applied, checkoutOn,
+                        "Deposit adjusted against rent dues", ownerId(auth));
+                held = held.subtract(applied);
+            }
+            if (request.deductAmount() != null && request.deductAmount().signum() > 0 && held.signum() > 0) {
+                deducted = request.deductAmount().min(held).setScale(2, RoundingMode.HALF_UP);
+                String reason = request.deductReason() == null || request.deductReason().isBlank()
+                        ? "Deducted at checkout" : request.deductReason().trim();
+                depositTransaction(hostelId, residentId, "DEDUCTION", deducted, checkoutOn, reason, ownerId(auth));
+                held = held.subtract(deducted);
+            }
+        }
+        out.put("usedForDues", applied);
+        out.put("deducted", deducted);
+        out.put("refundable", held.max(BigDecimal.ZERO));
+        return out;
+    }
+
+    private BigDecimal depositHeld(UUID hostelId, UUID residentId) {
+        return jdbc.queryForObject("""
+                SELECT COALESCE(sum(CASE transaction_type WHEN 'COLLECTION' THEN amount ELSE -amount END), 0)
+                FROM security_deposit_transactions WHERE resident_id = ? AND hostel_id = ?
+                """, BigDecimal.class, residentId, hostelId);
+    }
+
+    private void depositTransaction(UUID hostelId, UUID residentId, String type, BigDecimal amount,
+                                    LocalDate on, String reason, UUID ownerId) {
+        jdbc.update("""
+                INSERT INTO security_deposit_transactions
+                  (hostel_id, resident_id, transaction_type, amount, transaction_date, reason, recorded_by_owner_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """, hostelId, residentId, type, amount, on, reason, ownerId);
+    }
+
+    /** Checkout is a date that has happened: not in the future, not before he joined. */
+    private void requireCheckoutDate(UUID hostelId, UUID residentId, LocalDate checkoutOn) {
+        if (checkoutOn.isAfter(LocalDate.now(IST))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "The checkout date can't be after today.");
+        }
+        LocalDate joinedOn = jdbc.queryForObject(
+                "SELECT joined_on FROM residents WHERE id = ? AND hostel_id = ?",
+                LocalDate.class, residentId, hostelId);
+        if (joinedOn != null && checkoutOn.isBefore(joinedOn)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "The checkout date can't be before the day he joined (" + joinedOn + ").");
+        }
     }
 
     // ---- room change --------------------------------------------------------
