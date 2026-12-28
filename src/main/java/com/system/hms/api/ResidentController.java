@@ -53,6 +53,7 @@ public class ResidentController extends ApiSupport {
                 SELECT r.id, r.full_name AS "fullName", r.phone_number AS "phoneNumber",
                        r.email, r.status, r.joined_on AS "joinedOn",
                        b.bed_label AS "bedLabel", ro.room_number AS "roomNumber",
+                       ro.note AS "roomNote",
                        t.monthly_rent AS "monthlyRent", t.daily_rate AS "dailyRate",
                        t.billing_mode AS "billingMode",
                        t.billing_method AS "billingMethod", t.cycle_day AS "cycleDay"
@@ -183,6 +184,7 @@ public class ResidentController extends ApiSupport {
                 SELECT r.id, r.full_name AS "fullName", r.phone_number AS "phoneNumber", r.email,
                        r.status, r.joined_on AS "joinedOn", r.checked_out_on AS "checkedOutOn",
                        b.id AS "bedId", b.bed_label AS "bedLabel", ro.room_number AS "roomNumber",
+                       ro.note AS "roomNote",
                        t.monthly_rent AS "monthlyRent", t.daily_rate AS "dailyRate",
                        t.billing_mode AS "billingMode",
                        t.billing_method AS "billingMethod", t.cycle_day AS "cycleDay"
@@ -208,6 +210,7 @@ public class ResidentController extends ApiSupport {
                         rs.getObject("bedId", UUID.class),
                         rs.getString("bedLabel"),
                         rs.getString("roomNumber"),
+                        rs.getString("roomNote"),
                         rs.getBigDecimal("monthlyRent"),
                         rs.getBigDecimal("dailyRate"),
                         rs.getString("billingMode"),
@@ -269,7 +272,7 @@ public class ResidentController extends ApiSupport {
 
         return new ResidentDetail(
                 base.id(), base.fullName(), base.phoneNumber(), base.email(), base.status(),
-                base.joinedOn(), base.checkedOutOn(), base.bedId(), base.bedLabel(), base.roomNumber(),
+                base.joinedOn(), base.checkedOutOn(), base.bedId(), base.bedLabel(), base.roomNumber(), base.roomNote(),
                 base.monthlyRent(), base.dailyRate(), base.billingMode(), base.billingMethod(), base.cycleDay(),
                 totalRent, totalPaid, amountDue, totalPaid.subtract(totalRent).max(BigDecimal.ZERO),
                 deposit == null ? BigDecimal.ZERO : deposit,
