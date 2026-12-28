@@ -328,6 +328,33 @@ class CheckoutSettlementFlowTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("a negative charge is refused, and a second checkout says he has already left")
+    void reviewFixes() {
+        Setup s = setup("review", false);
+        UUID resident = checkIn(s, "Reviewed", 9, null);
+
+        Res negative = post("/api/v1/residents/" + resident + "/checkouts",
+                Map.of("checkedOutOn", TODAY.toString(), "chargeAmount", -100), s.token(), s.hostel());
+        assertThat(negative.status).as("negative charge: %s", negative.body).isEqualTo(400);
+        assertThat(String.valueOf(negative.body)).contains("can't be negative");
+
+        Res negativePreview = get("/api/v1/residents/" + resident + "/checkout-preview?on=" + TODAY + "&charge=-100",
+                s.token(), s.hostel());
+        assertThat(negativePreview.status).isEqualTo(400);
+
+        checkout(s, resident, Map.of("checkedOutOn", TODAY.toString()));
+
+        Res again = post("/api/v1/residents/" + resident + "/checkouts",
+                Map.of("checkedOutOn", TODAY.toString()), s.token(), s.hostel());
+        assertThat(again.status).as("second checkout").isEqualTo(409);
+        assertThat(String.valueOf(again.body)).contains("already checked out");
+
+        Res previewAfter = get("/api/v1/residents/" + resident + "/checkout-preview?on=" + TODAY,
+                s.token(), s.hostel());
+        assertThat(previewAfter.status).isEqualTo(409);
+    }
+
+    @Test
     @DisplayName("the preview shows the settlement and writes nothing")
     void previewWritesNothing() {
         Setup s = setup("prev", true);

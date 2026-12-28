@@ -323,11 +323,8 @@ public class RentController extends ApiSupport {
                     "Payment date is in the future.");
         }
         // a resident who left owing money can still pay it - that is the whole
-        // point of keeping him in the dues list after checkout
-        if ("DELETED".equals(String.valueOf(resident.get("status")))) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "This resident was removed. Payments cannot be recorded for them.");
-        }
+        // point of keeping him in the dues list after checkout. A deleted one is
+        // already gone: the lookup above answers 404.
 
         UUID ownerId = ownerId(auth);
         List<UUID> inserted = jdbc.queryForList("""
