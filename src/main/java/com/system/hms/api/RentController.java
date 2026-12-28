@@ -120,18 +120,20 @@ public class RentController extends ApiSupport {
         if (ended != 1) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Could not find the current rent terms");
         }
+        // the per-day rate is optional: a caller that only changes the monthly
+        // rent gets monthly / 30 rather than a NOT NULL failure
+        BigDecimal derivedRate = com.system.hms.rent.Proration.derivedRate(request.monthlyRent());
+        BigDecimal rateUsed = request.dailyRate() != null ? request.dailyRate() : derivedRate;
         // a daily stay stays daily - the terms change only moves its numbers
         UUID termsId = jdbc.queryForObject("""
                 INSERT INTO resident_rent_terms
                   (hostel_id, resident_id, monthly_rent, daily_rate, billing_method, cycle_day, effective_from, billing_mode)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id
-                """, UUID.class, hostelId, residentId, request.monthlyRent(), request.dailyRate(),
+                """, UUID.class, hostelId, residentId, request.monthlyRent(), rateUsed,
                 method, cycleDay, effectiveFrom, billingMode == null ? "MONTHLY" : billingMode);
         LocalDate boundary = cycleDate(YearMonth.from(effectiveFrom), cycleDay);
         if (boundary.isBefore(effectiveFrom)) boundary = cycleDate(YearMonth.from(effectiveFrom).plusMonths(1), cycleDay);
         long transitionDays = ChronoUnit.DAYS.between(effectiveFrom, boundary);
-        BigDecimal derivedRate = com.system.hms.rent.Proration.derivedRate(request.monthlyRent());
-        BigDecimal rateUsed = request.dailyRate() != null ? request.dailyRate() : derivedRate;
         BigDecimal transitionAmount = com.system.hms.rent.Proration.amount(request.monthlyRent(), rateUsed, transitionDays);
         Map<String, Object> changed = new java.util.LinkedHashMap<>();
         changed.put("rentTermsId", termsId);
@@ -167,6 +169,7 @@ public class RentController extends ApiSupport {
                 ordered_records AS (
                     SELECT rr.id, rr.resident_id, rr.hostel_id, r.full_name AS resident_name,
                            rr.period_start, rr.period_end, rr.due_date, rr.record_type, rr.amount, rr.created_at,
+                           rr.calculation_details ->> 'kind' AS kind,
                            COALESCE(p.total_paid, 0) AS total_paid,
                            COALESCE(sum(rr.amount) OVER (
                                PARTITION BY rr.resident_id ORDER BY rr.due_date, rr.period_start, rr.created_at, rr.id
@@ -184,7 +187,7 @@ public class RentController extends ApiSupport {
                 )
                 SELECT id, resident_id AS "residentId", resident_name AS "residentName",
                        period_start AS "periodStart", period_end AS "periodEnd",
-                       due_date AS "dueDate", record_type AS "recordType", amount,
+                       due_date AS "dueDate", record_type AS "recordType", kind, amount,
                        amount_paid AS "amountPaid", amount - amount_paid AS outstanding,
                        created_at AS "createdAt"
                 FROM account_balances
@@ -205,6 +208,7 @@ public class RentController extends ApiSupport {
                             rs.getObject("periodEnd", LocalDate.class),
                             dueDate,
                             rs.getString("recordType"),
+                            rs.getString("kind"),
                             rs.getBigDecimal("amount"),
                             rs.getBigDecimal("amountPaid"),
                             outstanding,
@@ -318,9 +322,11 @@ public class RentController extends ApiSupport {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Payment date is in the future.");
         }
-        if (!"ACTIVE".equals(String.valueOf(resident.get("status")))) {
+        // a resident who left owing money can still pay it - that is the whole
+        // point of keeping him in the dues list after checkout
+        if ("DELETED".equals(String.valueOf(resident.get("status")))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "This resident has checked out. Payments cannot be recorded for them.");
+                    "This resident was removed. Payments cannot be recorded for them.");
         }
 
         UUID ownerId = ownerId(auth);
@@ -420,6 +426,9 @@ public class RentController extends ApiSupport {
     /** Up to date, and the next cycle starts within a week: ask them in advance. */
     private boolean isDueSoon(Map<String, Object> balance, LocalDate today) {
         if (owes(balance)) return false;
+        // a resident who has checked out has nothing more to bill - his unpaid
+        // dues stay in the dues list, but he is not "next to pay"
+        if ("CHECKED_OUT".equals(String.valueOf(balance.get("status")))) return false;
         Object value = balance.get("nextCycleDate");
         if (value == null) return false;
         LocalDate next = LocalDate.parse(value.toString().substring(0, 10));

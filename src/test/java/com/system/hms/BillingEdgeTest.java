@@ -2,6 +2,7 @@ package com.system.hms;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -68,6 +69,23 @@ class BillingEdgeTest extends ApiTestSupport {
         }
         Map<String, Object> balance = balanceOf(token, hostelId, id);
         assertThat(Double.parseDouble(balance.get("amountDue").toString())).isGreaterThan(0);
+    }
+
+    @Test
+    @DisplayName("a rent-terms change that only names the monthly rent still saves")
+    void termsWithoutDailyRate() {
+        UUID id = join("2025-01-10", "CUSTOM_DAY", 5);
+
+        Map<String, Object> change = new HashMap<>();
+        change.put("billingMethod", "CUSTOM_DAY");
+        change.put("cycleDay", 5);
+        change.put("monthlyRent", 7200);
+        Res res = patch("/api/v1/residents/" + id + "/rent-terms", change, token, hostelId);
+        assertThat(res.status).as("no dailyRate sent: %s", res.body).isEqualTo(200);
+
+        Map<String, Object> profile = get("/api/v1/residents/" + id, token, hostelId).body;
+        assertThat(Double.parseDouble(profile.get("dailyRate").toString()))
+                .as("the per-day rate is derived: monthly / 30").isEqualTo(240.0);
     }
 
     @DisplayName("changing the cycle day mid-month keeps the ledger contiguous")

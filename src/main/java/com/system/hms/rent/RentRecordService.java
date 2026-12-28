@@ -167,6 +167,37 @@ public class RentRecordService {
      */
     @Transactional
     public Map<String, Object> settleAtCheckout(UUID hostelId, UUID residentId, LocalDate checkoutOn) {
+        return settleAtCheckout(hostelId, residentId, checkoutOn, null, null, null, null, null);
+    }
+
+    /**
+     * Settle the rent when the resident leaves: cut the period he is in, drop the
+     * charges that had not started, then close the account.
+     *
+     * <p>Rent already paid for days he will not stay is either refunded (a
+     * negative payment) or kept (a charge, "unused rent retained"), so the
+     * account ends at zero either way.
+     *
+     * @param refundUnusedRent true to give back part or all of the unused rent
+     * @param refundAmount     how much to give back, null for all of it
+     * @param refundMethod     CASH, UPI or BANK_TRANSFER
+     */
+    @Transactional
+    public Map<String, Object> settleAtCheckout(UUID hostelId, UUID residentId, LocalDate checkoutOn,
+                                                Boolean refundUnusedRent, BigDecimal refundAmount,
+                                                String refundMethod, UUID ownerId) {
+        return settleAtCheckout(hostelId, residentId, checkoutOn, refundUnusedRent, refundAmount,
+                refundMethod, ownerId, null);
+    }
+
+    /**
+     * @param chargeOverride what the owner decided to charge for the stay, or
+     *                       null to charge the days stayed at the period's rate
+     */
+    @Transactional
+    public Map<String, Object> settleAtCheckout(UUID hostelId, UUID residentId, LocalDate checkoutOn,
+                                                Boolean refundUnusedRent, BigDecimal refundAmount,
+                                                String refundMethod, UUID ownerId, BigDecimal chargeOverride) {
         // charges for periods that start on or after the day he left were never
         // earned: the next cycle raised at check-in, or the second half a split
         // created when the rent changed that same day
@@ -182,24 +213,79 @@ public class RentRecordService {
                 WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
                 ORDER BY effective_from DESC LIMIT 1
                 """, String.class, residentId, hostelId);
-        if ("DAILY".equals(mode)) return settleDailyStay(hostelId, residentId, checkoutOn);
-        return settleMonthlyCycle(hostelId, residentId, checkoutOn);
+        Map<String, Object> settled = "DAILY".equals(mode)
+                ? settleDailyStay(hostelId, residentId, checkoutOn, chargeOverride)
+                : settleMonthlyCycle(hostelId, residentId, checkoutOn, chargeOverride);
+
+        BigDecimal totalRent = jdbc.queryForObject(
+                "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
+                BigDecimal.class, residentId, hostelId);
+        BigDecimal totalPaid = jdbc.queryForObject(
+                "SELECT COALESCE(sum(amount), 0) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?",
+                BigDecimal.class, residentId, hostelId);
+        BigDecimal credit = totalPaid.subtract(totalRent).max(BigDecimal.ZERO);
+
+        BigDecimal refunded = BigDecimal.ZERO;
+        if (credit.signum() > 0 && Boolean.TRUE.equals(refundUnusedRent)) {
+            refunded = refundAmount == null ? credit : refundAmount.min(credit).max(BigDecimal.ZERO);
+            refunded = refunded.setScale(2, RoundingMode.HALF_UP);
+            if (refunded.signum() > 0) {
+                String method = refundMethod == null || refundMethod.isBlank() ? "CASH" : refundMethod;
+                jdbc.update("""
+                        INSERT INTO rent_payments
+                          (hostel_id, resident_id, amount, payment_date, method, note, recorded_by_owner_id)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """, hostelId, residentId, refunded.negate(), checkoutOn, method,
+                        "Unused rent refunded at checkout", ownerId);
+            }
+        }
+
+        // whatever of the unused rent is not given back is kept: charge it, so
+        // the account closes at zero instead of carrying credit for ever
+        BigDecimal retained = credit.subtract(refunded);
+        if (retained.signum() > 0) {
+            UUID termsId = jdbc.queryForObject("""
+                    SELECT id FROM resident_rent_terms
+                    WHERE resident_id = ? AND hostel_id = ? AND effective_to IS NULL
+                    ORDER BY effective_from DESC LIMIT 1
+                    """, UUID.class, residentId, hostelId);
+            jdbc.update("""
+                    INSERT INTO rent_records
+                      (hostel_id, resident_id, rent_terms_id, period_start, period_end, due_date,
+                       amount, record_type, calculation_details)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'ADJUSTMENT', ?::jsonb)
+                    """, hostelId, residentId, termsId, checkoutOn, checkoutOn.plusDays(1), checkoutOn,
+                    retained.setScale(2, RoundingMode.HALF_UP),
+                    "{\"kind\": \"UNUSED_RENT_RETAINED\", \"unusedRent\": " + credit.toPlainString() + "}");
+        }
+
+        Map<String, Object> out = new java.util.LinkedHashMap<>(settled);
+        out.put("unusedRent", credit);
+        out.put("refundedUnusedRent", refunded);
+        out.put("retainedUnusedRent", retained);
+        return out;
     }
 
-    private Map<String, Object> settleDailyStay(UUID hostelId, UUID residentId, LocalDate checkoutOn) {
+    private Map<String, Object> settleDailyStay(UUID hostelId, UUID residentId, LocalDate checkoutOn,
+                                                BigDecimal chargeOverride) {
+        // a daily stay can have been split by a rate change: settle only the
+        // charge that covers the day he leaves, at its own rate
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT r.id AS record_id, r.period_start::text AS "from", r.period_end::text AS "to",
                        r.amount, t.daily_rate
                 FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
                 WHERE r.resident_id = ? AND r.hostel_id = ? AND r.record_type = 'PRORATION'
-                ORDER BY r.period_start LIMIT 1
-                """, residentId, hostelId);
+                  AND r.period_start < ?
+                ORDER BY r.period_start DESC LIMIT 1
+                """, residentId, hostelId, checkoutOn);
         if (rows.isEmpty()) return Map.of("settled", false);
         Map<String, Object> row = rows.get(0);
-        LocalDate joined = LocalDate.parse(String.valueOf(row.get("from")));
-        long days = Math.max(1, ChronoUnit.DAYS.between(joined, checkoutOn));
+        LocalDate from = LocalDate.parse(String.valueOf(row.get("from")));
+        long days = ChronoUnit.DAYS.between(from, checkoutOn);
+        if (days <= 0) return Map.of("settled", false);
         BigDecimal rate = new BigDecimal(String.valueOf(row.get("daily_rate")));
         BigDecimal amount = rate.multiply(BigDecimal.valueOf(days)).setScale(2, RoundingMode.HALF_UP);
+        if (chargeOverride != null) amount = chargeOverride.setScale(2, RoundingMode.HALF_UP);
         BigDecimal was = new BigDecimal(String.valueOf(row.get("amount")));
         if (amount.compareTo(was) == 0) return Map.of("settled", false);
 
@@ -215,7 +301,8 @@ public class RentRecordService {
         return settlement("DAILY", days, was, amount);
     }
 
-    private Map<String, Object> settleMonthlyCycle(UUID hostelId, UUID residentId, LocalDate checkoutOn) {
+    private Map<String, Object> settleMonthlyCycle(UUID hostelId, UUID residentId, LocalDate checkoutOn,
+                                                   BigDecimal chargeOverride) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT r.id, r.period_start::text AS "from", r.period_end::text AS "to",
                        r.amount, t.monthly_rent, t.cycle_day, r.record_type AS "type"
@@ -247,6 +334,7 @@ public class RentRecordService {
                             .divide(BigDecimal.valueOf(monthDays), 2, RoundingMode.HALF_UP)
                     : Proration.amount(monthly, null, days);
         }
+        if (chargeOverride != null) amount = chargeOverride.setScale(2, RoundingMode.HALF_UP);
         if (amount.compareTo(was) == 0) return Map.of("settled", false);
 
         jdbc.update("""
