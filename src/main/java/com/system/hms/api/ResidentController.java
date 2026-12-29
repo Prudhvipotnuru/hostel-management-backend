@@ -1,6 +1,7 @@
 package com.system.hms.api;
 
 import com.system.hms.rent.RentRecordService;
+import com.system.hms.rent.RentSql;
 
 import org.springframework.web.bind.annotation.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -271,7 +272,7 @@ public class ResidentController extends ApiSupport {
                            COALESCE((SELECT sum(p.amount) FROM rent_payments p
                                      WHERE p.resident_id = rr.resident_id AND p.hostel_id = rr.hostel_id), 0) AS total_paid,
                            COALESCE(sum(rr.amount) OVER (
-                               ORDER BY rr.due_date, rr.period_start, rr.created_at, rr.id
+                               """ + RentSql.oldestFirstClause("rr") + """
                                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS prior
                     FROM rent_records rr
                     WHERE rr.resident_id = ? AND rr.hostel_id = ?
@@ -475,7 +476,7 @@ public class ResidentController extends ApiSupport {
                         SELECT r.period_start::text AS "from", r.period_end::text AS "to",
                                r.amount, r.record_type AS "type", t.cycle_day,
                                COALESCE(sum(r.amount) OVER (
-                                   ORDER BY r.due_date, r.period_start, r.created_at, r.id
+                                   """ + RentSql.oldestFirstClause("r") + """
                                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
                                ), 0) AS prior
                         FROM rent_records r JOIN resident_rent_terms t ON t.id = r.rent_terms_id
@@ -529,7 +530,7 @@ public class ResidentController extends ApiSupport {
                             SELECT r.period_start::text AS "from", r.period_end::text AS "to",
                                    r.amount, r.record_type AS "type",
                                    COALESCE(sum(r.amount) OVER (
-                                       ORDER BY r.due_date, r.period_start, r.created_at, r.id
+                                       """ + RentSql.oldestFirstClause("r") + """
                                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
                                    ), 0) AS prior
                             FROM rent_records r
@@ -563,7 +564,7 @@ public class ResidentController extends ApiSupport {
     public Map<String, Object> checkOut(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
                                          @PathVariable UUID residentId, @Valid @RequestBody CheckoutRequest request) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
-        requireActiveResident(hostelId, residentId);
+        requireActiveResident(hostelId, residentId, true);
         LocalDate checkoutOn = request.checkedOutOn();
         requireCheckoutDate(hostelId, residentId, checkoutOn);
         requireChargeNotNegative(request.chargeAmount());
@@ -662,8 +663,18 @@ public class ResidentController extends ApiSupport {
      * for someone who checked out reads like a bug, so say what happened.
      */
     private void requireActiveResident(UUID hostelId, UUID residentId) {
+        requireActiveResident(hostelId, residentId, false);
+    }
+
+    /**
+     * @param lock true while checking out: the row lock makes two checkouts
+     *             arriving together settle once - the second sees CHECKED_OUT
+     *             instead of refunding the deposit twice
+     */
+    private void requireActiveResident(UUID hostelId, UUID residentId, boolean lock) {
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT status FROM residents WHERE id = ? AND hostel_id = ?", residentId, hostelId);
+                "SELECT status FROM residents WHERE id = ? AND hostel_id = ?" + (lock ? " FOR UPDATE" : ""),
+                residentId, hostelId);
         if (rows.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Resident not found");
         }

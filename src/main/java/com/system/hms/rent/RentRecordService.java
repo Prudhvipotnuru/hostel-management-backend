@@ -165,11 +165,6 @@ public class RentRecordService {
      *
      * @return what was settled, or settled=false when there was nothing to cut
      */
-    @Transactional
-    public Map<String, Object> settleAtCheckout(UUID hostelId, UUID residentId, LocalDate checkoutOn) {
-        return settleAtCheckout(hostelId, residentId, checkoutOn, null, null, null, null, null);
-    }
-
     /**
      * Settle the rent when the resident leaves: cut the period he is in, drop the
      * charges that had not started, then close the account.
@@ -182,14 +177,6 @@ public class RentRecordService {
      * @param refundAmount     how much to give back, null for all of it
      * @param refundMethod     CASH, UPI or BANK_TRANSFER
      */
-    @Transactional
-    public Map<String, Object> settleAtCheckout(UUID hostelId, UUID residentId, LocalDate checkoutOn,
-                                                Boolean refundUnusedRent, BigDecimal refundAmount,
-                                                String refundMethod, UUID ownerId) {
-        return settleAtCheckout(hostelId, residentId, checkoutOn, refundUnusedRent, refundAmount,
-                refundMethod, ownerId, null);
-    }
-
     /**
      * @param chargeOverride what the owner decided to charge for the stay, or
      *                       null to charge the days stayed at the period's rate

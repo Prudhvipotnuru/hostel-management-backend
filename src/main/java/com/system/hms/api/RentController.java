@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import com.system.hms.rent.RentSql;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
@@ -172,7 +173,8 @@ public class RentController extends ApiSupport {
                            rr.calculation_details ->> 'kind' AS kind,
                            COALESCE(p.total_paid, 0) AS total_paid,
                            COALESCE(sum(rr.amount) OVER (
-                               PARTITION BY rr.resident_id ORDER BY rr.due_date, rr.period_start, rr.created_at, rr.id
+                               PARTITION BY rr.resident_id
+                               """ + RentSql.oldestFirstClause("rr") + """
                                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
                            ), 0) AS prior_charges
                     FROM rent_records rr
@@ -251,7 +253,7 @@ public class RentController extends ApiSupport {
                         SELECT rr.due_date, rr.amount,
                                LEAST(rr.amount, GREATEST(
                                    COALESCE(pay.total_paid, 0) - COALESCE(sum(rr.amount) OVER (
-                                       ORDER BY rr.due_date, rr.period_start, rr.created_at, rr.id
+                                       """ + RentSql.oldestFirstClause("rr") + """
                                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0), 0)) AS paid
                         FROM rent_records rr
                         LEFT JOIN (

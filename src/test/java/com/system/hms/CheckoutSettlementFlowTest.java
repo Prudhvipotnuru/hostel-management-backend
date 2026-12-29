@@ -378,6 +378,39 @@ class CheckoutSettlementFlowTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("two checkouts arriving together settle once")
+    void concurrentCheckout() throws Exception {
+        Setup s = setup("race", true);
+        UUID resident = checkIn(s, "Racer", 9, null);
+        post("/api/v1/residents/" + resident + "/deposit-transactions",
+                Map.of("transactionType", "COLLECTION", "amount", 1000, "transactionDate", TODAY.minusDays(9).toString()),
+                s.token(), s.hostel());
+
+        java.util.concurrent.ExecutorService pool = java.util.concurrent.Executors.newFixedThreadPool(2);
+        try {
+            java.util.concurrent.Callable<Res> checkout = () -> post(
+                    "/api/v1/residents/" + resident + "/checkouts",
+                    Map.of("checkedOutOn", TODAY.toString(), "deductAmount", 500), s.token(), s.hostel());
+            java.util.concurrent.Future<Res> first = pool.submit(checkout);
+            java.util.concurrent.Future<Res> second = pool.submit(checkout);
+            java.util.List<Integer> statuses = new java.util.ArrayList<>();
+            statuses.add(first.get().status);
+            statuses.add(second.get().status);
+            java.util.Collections.sort(statuses);
+            assertThat(statuses).as("one settles, the other is told he has left").containsExactly(200, 409);
+        } finally {
+            pool.shutdownNow();
+        }
+
+        // the deposit was taken once, not twice
+        BigDecimal held = jdbc.queryForObject("""
+                SELECT COALESCE(sum(CASE transaction_type WHEN 'COLLECTION' THEN amount ELSE -amount END), 0)
+                FROM security_deposit_transactions WHERE resident_id = ? AND hostel_id = ?
+                """, BigDecimal.class, resident, s.hostel());
+        assertThat(held).as("one deduction of 500, not two").isEqualByComparingTo("500");
+    }
+
+    @Test
     @DisplayName("the preview shows the settlement and writes nothing")
     void previewWritesNothing() {
         Setup s = setup("prev", true);
