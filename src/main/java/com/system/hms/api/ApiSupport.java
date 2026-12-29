@@ -14,6 +14,14 @@ import java.util.UUID;
  */
 public abstract class ApiSupport {
 
+    /** The app's calendar: India Standard Time, whatever the server's zone is. */
+    protected static final java.time.ZoneId IST = java.time.ZoneId.of("Asia/Kolkata");
+
+    /** Today, in the app's calendar. */
+    protected static java.time.LocalDate today() {
+        return java.time.LocalDate.now(IST);
+    }
+
     private final HostelAccess hostelAccess;
 
     protected ApiSupport(HostelAccess hostelAccess) {

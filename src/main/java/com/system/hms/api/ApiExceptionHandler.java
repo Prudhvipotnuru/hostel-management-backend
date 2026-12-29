@@ -36,9 +36,22 @@ public class ApiExceptionHandler {
                 .body(Map.of("code", "NOT_FOUND", "message", "The requested record was not found."));
     }
 
+    private static final org.slf4j.Logger LOG =
+            org.slf4j.LoggerFactory.getLogger(ApiExceptionHandler.class);
+
+    /**
+     * A row the database refused: a duplicate phone number, a bed that is
+     * already taken, a check that did not hold.
+     *
+     * <p>The message names none of them on purpose. Guessing at the cause was
+     * wrong more often than right - a negative amount came back as "duplicate
+     * phone numbers" - so the constraint goes to the log and the owner gets a
+     * sentence that is always true.
+     */
     @ExceptionHandler(DataIntegrityViolationException.class)
-    public ResponseEntity<Map<String, Object>> conflict() {
+    public ResponseEntity<Map<String, Object>> conflict(DataIntegrityViolationException exception) {
+        LOG.warn("a change was refused by the database", exception);
         return ResponseEntity.status(HttpStatus.CONFLICT)
-                .body(Map.of("code", "CONFLICT", "message", "This change conflicts with existing records. Check for duplicate phone numbers or an unavailable bed."));
+                .body(Map.of("code", "CONFLICT", "message", "This change conflicts with an existing record. Check the details and try again."));
     }
 }

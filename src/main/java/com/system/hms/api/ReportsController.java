@@ -40,7 +40,7 @@ public class ReportsController extends ApiSupport {
     @GetMapping("/reports/overview")
     public Map<String, Object> overview(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
-        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        LocalDate today = today();
         YearMonth thisMonth = YearMonth.from(today);
         LocalDate monthStart = thisMonth.atDay(1);
         LocalDate monthEnd = thisMonth.atEndOfMonth();

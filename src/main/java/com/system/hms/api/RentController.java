@@ -161,7 +161,7 @@ public class RentController extends ApiSupport {
                                                   @RequestHeader("X-Hostel-Id") String hostelHeader,
                                                   @RequestParam(defaultValue = "false") boolean outstandingOnly) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
-        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        LocalDate today = today();
         return jdbc.query("""
                 WITH payment_totals AS (
                     SELECT resident_id, hostel_id, sum(amount) AS total_paid
@@ -320,7 +320,7 @@ public class RentController extends ApiSupport {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Payment date is before the resident joined (" + joinedOn + ").");
         }
-        if (request.paymentDate().isAfter(LocalDate.now(ZoneId.of("Asia/Kolkata")))) {
+        if (request.paymentDate().isAfter(today())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Payment date is in the future.");
         }
@@ -386,7 +386,7 @@ public class RentController extends ApiSupport {
      */
     private Map<String, Object> pageBalances(List<Map<String, Object>> all, String filter,
                                              int page, int limit) {
-        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        LocalDate today = today();
         Map<String, Object> counts = new LinkedHashMap<>();
         counts.put("all", all.size());
         counts.put("due", all.stream().filter(this::owes).count());

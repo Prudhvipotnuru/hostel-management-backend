@@ -68,6 +68,14 @@ public class RoomController extends ApiSupport {
     public Map<String, Object> oneRoom(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
                                        @PathVariable UUID roomId) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
+        return roomRow(hostelId, roomId);
+    }
+
+    /**
+     * One room with its bed counts - the shape every room endpoint answers with,
+     * so a new field lands in all of them at once.
+     */
+    private Map<String, Object> roomRow(UUID hostelId, UUID roomId) {
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT ro.id, ro.room_number AS "roomNumber", ro.floor_label AS "floorLabel",
                        ro.note, ro.monthly_rent AS "monthlyRent", ro.daily_rate AS "dailyRate",
@@ -99,18 +107,11 @@ public class RoomController extends ApiSupport {
                 VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id
                 """, UUID.class, hostelId, request.roomNumber().trim(), request.floorLabel(),
                 request.note(), request.monthlyRent(), request.dailyRate(), request.prorationRate());
-        for (int number = 1; number <= request.bedCount(); number++) {
-            jdbc.update("INSERT INTO beds (hostel_id, room_id, bed_label) VALUES (?, ?, ?)",
-                    hostelId, roomId, "Bed " + number);
-        }
-        return jdbc.queryForMap("""
-                SELECT ro.id, ro.room_number AS "roomNumber", ro.floor_label AS "floorLabel",
-                       ro.note, ro.monthly_rent AS "monthlyRent", ro.daily_rate AS "dailyRate",
-                       ro.proration_rate AS "prorationRate",
-                       count(b.id) AS "bedCount", 0 AS "occupiedBeds", count(b.id) AS "availableBeds"
-                FROM rooms ro JOIN beds b ON b.room_id = ro.id WHERE ro.id = ?
-                GROUP BY ro.id
-                """, roomId);
+        jdbc.update("""
+                INSERT INTO beds (hostel_id, room_id, bed_label)
+                SELECT ?, ?, 'Bed ' || number FROM generate_series(1, ?) AS number
+                """, hostelId, roomId, request.bedCount());
+        return roomRow(hostelId, roomId);
     }
 
     @PatchMapping("/rooms/{roomId}/restore")
@@ -125,6 +126,7 @@ public class RoomController extends ApiSupport {
     }
 
     @DeleteMapping("/rooms/{roomId}")
+    @Transactional
     public Map<String, Object> removeRoom(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader,
                                           @PathVariable UUID roomId) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
@@ -217,16 +219,7 @@ public class RoomController extends ApiSupport {
                         hostelId, roomId, "Bed " + nextNumber++);
             }
         }
-        return jdbc.queryForMap("""
-                SELECT ro.id, ro.room_number AS "roomNumber", ro.floor_label AS "floorLabel",
-                       count(b.id) AS "bedCount",
-                       count(a.id) FILTER (WHERE a.id IS NOT NULL) AS "occupiedBeds",
-                       count(b.id) FILTER (WHERE b.status = 'AVAILABLE' AND a.id IS NULL) AS "availableBeds"
-                FROM rooms ro
-                LEFT JOIN beds b ON b.room_id = ro.id AND b.status <> 'INACTIVE'
-                LEFT JOIN bed_allocations a ON a.bed_id = b.id AND a.ended_on IS NULL
-                WHERE ro.id = ? GROUP BY ro.id
-                """, roomId);
+        return roomRow(hostelId, roomId);
     }
 
     @GetMapping("/beds")
@@ -269,7 +262,7 @@ public class RoomController extends ApiSupport {
         // today and split the cycle already billed.
         if (Boolean.TRUE.equals(request.applyToResidents())
                 && (request.monthlyRent() != null || request.dailyRate() != null)) {
-            LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+            LocalDate today = today();
             boolean split = "SPLIT".equalsIgnoreCase(request.rentChange() == null ? "" : request.rentChange());
             List<Map<String, Object>> residents = jdbc.queryForList("""
                     SELECT r.id, t.id AS terms_id, t.cycle_day, t.billing_method,

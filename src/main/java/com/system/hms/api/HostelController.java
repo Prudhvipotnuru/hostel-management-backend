@@ -77,7 +77,7 @@ public class HostelController extends ApiSupport {
     @GetMapping("/dashboard")
     public Map<String, Object> dashboard(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
-        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        LocalDate today = today();
         LocalDate monthStart = YearMonth.from(today).atDay(1);
         LocalDate nextMonth = monthStart.plusMonths(1);
         Integer residents = jdbc.queryForObject(
