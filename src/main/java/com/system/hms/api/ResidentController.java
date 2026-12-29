@@ -479,6 +479,39 @@ public class ResidentController extends ApiSupport {
                 }
             }
             out.put("lines", lines);
+
+            // the bills before the one being settled, newest first: the dialog
+            // shows them in an accordion so an old 1,000 does not vanish behind
+            // the total
+            if (!lines.isEmpty()) {
+                out.put("earlierLines", jdbc.query("""
+                        WITH ordered AS (
+                            SELECT r.period_start::text AS "from", r.period_end::text AS "to",
+                                   r.amount, r.record_type AS "type",
+                                   COALESCE(sum(r.amount) OVER (
+                                       ORDER BY r.due_date, r.period_start, r.created_at, r.id
+                                       ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                                   ), 0) AS prior
+                            FROM rent_records r
+                            WHERE r.resident_id = ? AND r.hostel_id = ?
+                        )
+                        SELECT "from", "to", amount, "type",
+                               amount - LEAST(amount, GREATEST(? - prior, 0)) AS outstanding
+                        FROM ordered
+                        WHERE "to" <= ?
+                        ORDER BY "from" DESC
+                        """, (rs, rowNum) -> {
+                    Map<String, Object> line = new java.util.LinkedHashMap<>();
+                    line.put("from", rs.getString("from"));
+                    line.put("to", rs.getString("to"));
+                    line.put("amount", rs.getBigDecimal("amount"));
+                    line.put("recordType", rs.getString("type"));
+                    line.put("outstanding", rs.getBigDecimal("outstanding"));
+                    return line;
+                }, residentId, hostelId, paid, String.valueOf(lines.get(0).get("from"))));
+            } else {
+                out.put("earlierLines", java.util.List.of());
+            }
             status.setRollbackOnly();
             return out;
         });
