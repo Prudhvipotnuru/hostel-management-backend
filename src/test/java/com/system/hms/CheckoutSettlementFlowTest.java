@@ -355,6 +355,29 @@ class CheckoutSettlementFlowTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("the preview lists the earlier bills too, newest first")
+    void previewEarlierLines() {
+        Setup s = setup("el", false);
+        Map<String, Object> extra = new HashMap<>();
+        extra.put("billingMethod", "FIRST_OF_MONTH");
+        extra.put("joinedOn", TODAY.minusDays(40).toString());
+        UUID resident = checkIn(s, "Old Bill", 40, extra);
+
+        Map<String, Object> preview = get("/api/v1/residents/" + resident + "/checkout-preview?on=" + TODAY,
+                s.token(), s.hostel()).body;
+        List<Map<String, Object>> lines = (List<Map<String, Object>>) preview.get("lines");
+        List<Map<String, Object>> earlier = (List<Map<String, Object>>) preview.get("earlierLines");
+
+        assertThat(lines).as("the cycle being settled").hasSize(1);
+        assertThat(earlier).as("the proration before it").hasSize(1);
+        assertThat(dec(earlier.get(0).get("amount"))).isGreaterThan(BigDecimal.ZERO);
+        assertThat(String.valueOf(earlier.get(0).get("to")))
+                .as("an earlier bill ends where the settled cycle starts")
+                .isEqualTo(String.valueOf(lines.get(0).get("from")));
+        assertThat(dec(earlier.get(0).get("outstanding"))).as("it is unpaid").isGreaterThan(BigDecimal.ZERO);
+    }
+
+    @Test
     @DisplayName("the preview shows the settlement and writes nothing")
     void previewWritesNothing() {
         Setup s = setup("prev", true);
