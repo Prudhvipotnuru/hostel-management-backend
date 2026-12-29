@@ -49,11 +49,27 @@ public class ResidentController extends ApiSupport {
     public Map<String, Object> listResidents(Authentication auth,
                                              @RequestHeader("X-Hostel-Id") String hostelHeader,
                                              @RequestParam(defaultValue = "0") int page,
-                                             @RequestParam(defaultValue = "20") int size) {
+                                             @RequestParam(defaultValue = "20") int size,
+                                             @RequestParam(required = false) String status,
+                                             @RequestParam(required = false) String search) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
         int limit = clampSize(size);
-        Long total = jdbc.queryForObject(
-                "SELECT count(*) FROM residents WHERE hostel_id = ?", Long.class, hostelId);
+        String statusFilter = status == null || status.isBlank() || "all".equalsIgnoreCase(status)
+                ? "all" : status.trim().toUpperCase();
+        String q = search == null ? "" : search.trim();
+        String like = "%" + q + "%";
+
+        Long total = jdbc.queryForObject("""
+                SELECT count(*) FROM residents r
+                LEFT JOIN bed_allocations a ON a.resident_id = r.id AND a.ended_on IS NULL
+                LEFT JOIN beds b ON b.id = a.bed_id
+                LEFT JOIN rooms ro ON ro.id = b.room_id
+                WHERE r.hostel_id = ?
+                  AND (? = 'all' OR r.status = ?)
+                  AND (? = '' OR r.full_name ILIKE ? OR r.phone_number ILIKE ?
+                       OR COALESCE(ro.room_number, '') ILIKE ?)
+                """, Long.class, hostelId, statusFilter, statusFilter, q, like, like, like);
+
         List<Map<String, Object>> rows = jdbc.queryForList("""
                 SELECT r.id, r.full_name AS "fullName", r.phone_number AS "phoneNumber",
                        r.email, r.status, r.joined_on AS "joinedOn",
@@ -61,7 +77,9 @@ public class ResidentController extends ApiSupport {
                        ro.note AS "roomNote",
                        t.monthly_rent AS "monthlyRent", t.daily_rate AS "dailyRate",
                        t.billing_mode AS "billingMode",
-                       t.billing_method AS "billingMethod", t.cycle_day AS "cycleDay"
+                       t.billing_method AS "billingMethod", t.cycle_day AS "cycleDay",
+                       GREATEST(COALESCE(ch.total, 0) - COALESCE(pm.total, 0), 0) AS "amountDue",
+                       GREATEST(COALESCE(pm.total, 0) - COALESCE(ch.total, 0), 0) AS "rentCredit"
                 FROM residents r
                 LEFT JOIN bed_allocations a ON a.resident_id = r.id AND a.ended_on IS NULL
                 LEFT JOIN beds b ON b.id = a.bed_id
@@ -72,11 +90,33 @@ public class ResidentController extends ApiSupport {
                     WHERE t.resident_id = r.id AND t.effective_to IS NULL
                     ORDER BY effective_from DESC LIMIT 1
                 ) t ON true
+                LEFT JOIN (
+                    SELECT resident_id, hostel_id, sum(amount) AS total
+                    FROM rent_records WHERE hostel_id = ? GROUP BY resident_id, hostel_id
+                ) ch ON ch.resident_id = r.id AND ch.hostel_id = r.hostel_id
+                LEFT JOIN (
+                    SELECT resident_id, hostel_id, sum(amount) AS total
+                    FROM rent_payments WHERE hostel_id = ? GROUP BY resident_id, hostel_id
+                ) pm ON pm.resident_id = r.id AND pm.hostel_id = r.hostel_id
                 WHERE r.hostel_id = ?
+                  AND (? = 'all' OR r.status = ?)
+                  AND (? = '' OR r.full_name ILIKE ? OR r.phone_number ILIKE ?
+                       OR COALESCE(ro.room_number, '') ILIKE ?)
                 ORDER BY r.status, r.full_name
                 LIMIT ? OFFSET ?
-                """, hostelId, limit, pageOffset(page, limit));
-        return pageOf(rows, total == null ? 0 : total, page, limit);
+                """, hostelId, hostelId, hostelId, statusFilter, statusFilter, q, like, like, like,
+                limit, pageOffset(page, limit));
+
+        Map<String, Object> body = pageOf(rows, total == null ? 0 : total, page, limit);
+        // the counts behind the All / Active / Checked out tabs
+        Map<String, Object> counts = new java.util.LinkedHashMap<>();
+        jdbc.query("SELECT status, count(*) AS n FROM residents WHERE hostel_id = ? GROUP BY status",
+                rs -> { counts.put(rs.getString("status"), rs.getLong("n")); }, hostelId);
+        long all = 0;
+        for (Object value : counts.values()) all += ((Number) value).longValue();
+        counts.put("ALL", all);
+        body.put("statusCounts", counts);
+        return body;
     }
 
     @PostMapping("/residents")
