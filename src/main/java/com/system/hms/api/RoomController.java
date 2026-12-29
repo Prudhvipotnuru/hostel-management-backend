@@ -198,7 +198,8 @@ public class RoomController extends ApiSupport {
                         "Only available beds can be removed from a room");
             }
             for (Map<String, Object> bed : removable) {
-                jdbc.update("UPDATE beds SET status = 'INACTIVE' WHERE id = ?", bed.get("id"));
+                jdbc.update("UPDATE beds SET status = 'INACTIVE' WHERE id = ? AND hostel_id = ?",
+                        bed.get("id"), hostelId);
             }
         } else if (target > current) {
             int needed = target - current;
@@ -208,7 +209,8 @@ public class RoomController extends ApiSupport {
                     LIMIT ?
                     """, roomId, needed);
             for (Map<String, Object> bed : inactiveBeds) {
-                jdbc.update("UPDATE beds SET status = 'AVAILABLE' WHERE id = ?", bed.get("id"));
+                jdbc.update("UPDATE beds SET status = 'AVAILABLE' WHERE id = ? AND hostel_id = ?",
+                        bed.get("id"), hostelId);
             }
             needed -= inactiveBeds.size();
             Integer allBedRows = jdbc.queryForObject(

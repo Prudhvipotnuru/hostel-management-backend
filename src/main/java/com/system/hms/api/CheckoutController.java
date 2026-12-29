@@ -64,12 +64,9 @@ public class CheckoutController extends ApiSupport {
             Map<String, Object> settled = rentRecordService.settleAtCheckout(hostelId, residentId, checkoutOn,
                     null, null, null, null, charge);
             Map<String, Object> out = new java.util.LinkedHashMap<>(settled);
-            BigDecimal rent = jdbc.queryForObject(
-                    "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
-                    BigDecimal.class, residentId, hostelId);
-            BigDecimal paid = jdbc.queryForObject(
-                    "SELECT COALESCE(sum(amount), 0) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?",
-                    BigDecimal.class, residentId, hostelId);
+            RentRecordService.Balance balance = rentRecordService.balance(hostelId, residentId);
+            BigDecimal rent = balance.billed();
+            BigDecimal paid = balance.paid();
             // the preview settled with "keep", so the rent total carries the
             // retained charge - report what was billed for the stay itself
             BigDecimal retained = settled.get("retainedUnusedRent") == null
@@ -186,8 +183,10 @@ public class CheckoutController extends ApiSupport {
 
         jdbc.update("UPDATE bed_allocations SET ended_on = ? WHERE resident_id = ? AND hostel_id = ? AND ended_on IS NULL",
                 checkoutOn, residentId, hostelId);
-        jdbc.update("UPDATE residents SET status = 'CHECKED_OUT', checked_out_on = ?, updated_at = now() WHERE id = ?",
-                checkoutOn, residentId);
+        jdbc.update("""
+                UPDATE residents SET status = 'CHECKED_OUT', checked_out_on = ?, updated_at = now()
+                WHERE id = ? AND hostel_id = ?
+                """, checkoutOn, residentId, hostelId);
 
         boolean refundUnused = "REFUND".equalsIgnoreCase(request.unusedRent() == null ? "" : request.unusedRent().trim());
         String refundMethod = request.refundMethod() == null || request.refundMethod().isBlank()
@@ -223,13 +222,7 @@ public class CheckoutController extends ApiSupport {
         BigDecimal deducted = BigDecimal.ZERO;
         if (features(auth).contains(com.system.hms.support.FeatureKeys.SECURITY_DEPOSITS)) {
             held = depositHeld(hostelId, residentId);
-            BigDecimal rent = jdbc.queryForObject(
-                    "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
-                    BigDecimal.class, residentId, hostelId);
-            BigDecimal paid = jdbc.queryForObject(
-                    "SELECT COALESCE(sum(amount), 0) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?",
-                    BigDecimal.class, residentId, hostelId);
-            BigDecimal due = rent.subtract(paid).max(BigDecimal.ZERO);
+            BigDecimal due = rentRecordService.balance(hostelId, residentId).due();
 
             if (Boolean.TRUE.equals(request.useDepositForDues()) && due.signum() > 0 && held.signum() > 0) {
                 applied = due.min(held).setScale(2, RoundingMode.HALF_UP);

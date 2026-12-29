@@ -4,13 +4,15 @@ import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.UUID;
 
 /** Request body for CheckInRequest. */
-public record CheckInRequest(@NotBlank String fullName, @NotBlank String phoneNumber,
-                                 @Email String email, @NotNull LocalDate joinedOn, UUID bedId,
+public record CheckInRequest(@NotBlank @Size(max = 100) String fullName,
+                                 @NotBlank @Size(max = 20) String phoneNumber,
+                                 @Email @Size(max = 254) String email, @NotNull LocalDate joinedOn, UUID bedId,
                                  @NotBlank String billingMethod, Integer cycleDay,
                                  @DecimalMin("0.00") BigDecimal monthlyRent,
                                  @DecimalMin("0.00") BigDecimal dailyRate,

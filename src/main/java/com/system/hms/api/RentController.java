@@ -12,6 +12,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import com.system.hms.rent.RentRecordService;
 import com.system.hms.rent.RentSql;
 import java.time.YearMonth;
 import java.time.ZoneId;
@@ -29,10 +30,13 @@ import com.system.hms.api.dto.*;
 @RequestMapping("/api/v1")
 public class RentController extends ApiSupport {
     private final JdbcTemplate jdbc;
+    private final RentRecordService rentRecordService;
 
-    public RentController(JdbcTemplate jdbc, HostelAccess hostelAccess) {
+    public RentController(JdbcTemplate jdbc, HostelAccess hostelAccess,
+                          RentRecordService rentRecordService) {
         super(hostelAccess);
         this.jdbc = jdbc;
+        this.rentRecordService = rentRecordService;
     }
 
     @PostMapping("/residents/{residentId}/rent-terms/preview")
@@ -342,13 +346,8 @@ public class RentController extends ApiSupport {
                 ? jdbc.queryForObject("SELECT id FROM rent_payments WHERE idempotency_key = ?",
                         UUID.class, idempotencyKey)
                 : inserted.getFirst();
-        BigDecimal totalRent = jdbc.queryForObject(
-                "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
-                BigDecimal.class, request.residentId(), hostelId);
-        BigDecimal totalPayments = jdbc.queryForObject(
-                "SELECT COALESCE(sum(amount), 0) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?",
-                BigDecimal.class, request.residentId(), hostelId);
-        BigDecimal balance = totalRent.subtract(totalPayments);
+        RentRecordService.Balance totals = rentRecordService.balance(hostelId, request.residentId());
+        BigDecimal balance = totals.billed().subtract(totals.paid());
         return Map.of("paymentId", paymentId, "residentId", request.residentId(),
                 "amount", request.amount(), "amountDue", balance.max(BigDecimal.ZERO),
                 "rentCredit", balance.negate().max(BigDecimal.ZERO), "paymentDate", request.paymentDate());

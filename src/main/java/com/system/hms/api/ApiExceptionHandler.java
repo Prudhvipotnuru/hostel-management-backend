@@ -40,6 +40,22 @@ public class ApiExceptionHandler {
             org.slf4j.LoggerFactory.getLogger(ApiExceptionHandler.class);
 
     /**
+     * Anything else. Spring's own answers (a 404 for an unknown path, a 405 for
+     * the wrong method) are left to Spring - turning those into a 500 would
+     * hide the real problem - and everything else is logged and answered in the
+     * shape the frontend expects.
+     */
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<Map<String, Object>> unexpected(Exception exception) throws Exception {
+        if (exception instanceof org.springframework.web.ErrorResponse) {
+            throw exception;
+        }
+        LOG.error("unhandled error", exception);
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(Map.of(
+                "code", "ERROR", "message", "Something went wrong on our side. Please try again."));
+    }
+
+    /**
      * A row the database refused: a duplicate phone number, a bed that is
      * already taken, a check that did not hold.
      *

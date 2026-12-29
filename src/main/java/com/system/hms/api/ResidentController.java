@@ -208,8 +208,8 @@ public class ResidentController extends ApiSupport {
         return jdbc.queryForMap("""
                 SELECT id, full_name AS "fullName", phone_number AS "phoneNumber", status,
                        joined_on AS "joinedOn"
-                FROM residents WHERE id = ?
-                """, residentId);
+                FROM residents WHERE id = ? AND hostel_id = ?
+                """, residentId, hostelId);
     }
 
     // ---- resident detail ----------------------------------------------------
