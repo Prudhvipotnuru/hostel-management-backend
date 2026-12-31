@@ -74,6 +74,23 @@ class ResidentsListTest extends ApiTestSupport {
     }
 
     @Test
+    @DisplayName("the tab and the search work together, and the tab is not case sensitive")
+    void tabAndSearchTogether() {
+        Fixture f = setUp();
+        post("/api/v1/residents/" + f.settled() + "/checkouts",
+                Map.of("checkedOutOn", java.time.LocalDate.now().toString()), f.token(), f.hostel());
+
+        List<Map<String, Object>> active = content(f.token(), f.hostel(), "?status=active");
+        assertThat(active).extracting(r -> r.get("fullName")).containsExactly("Ravi Kumar");
+
+        List<Map<String, Object>> byRoom = content(f.token(), f.hostel(), "?status=ACTIVE&search=204");
+        assertThat(byRoom).extracting(r -> r.get("fullName")).containsExactly("Ravi Kumar");
+
+        List<Map<String, Object>> none = content(f.token(), f.hostel(), "?status=CHECKED_OUT&search=204");
+        assertThat(none).as("204 holds an active resident, not a checked-out one").isEmpty();
+    }
+
+    @Test
     @DisplayName("typing a room number finds the people in that room")
     void searchByRoom() {
         Fixture f = setUp();

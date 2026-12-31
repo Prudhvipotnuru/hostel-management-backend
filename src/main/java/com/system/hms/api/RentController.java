@@ -12,6 +12,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import java.math.BigDecimal;
 import java.time.LocalDate;
+import com.system.hms.rent.RentRecordService;
+import com.system.hms.rent.RentSql;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
@@ -28,10 +30,13 @@ import com.system.hms.api.dto.*;
 @RequestMapping("/api/v1")
 public class RentController extends ApiSupport {
     private final JdbcTemplate jdbc;
+    private final RentRecordService rentRecordService;
 
-    public RentController(JdbcTemplate jdbc, HostelAccess hostelAccess) {
+    public RentController(JdbcTemplate jdbc, HostelAccess hostelAccess,
+                          RentRecordService rentRecordService) {
         super(hostelAccess);
         this.jdbc = jdbc;
+        this.rentRecordService = rentRecordService;
     }
 
     @PostMapping("/residents/{residentId}/rent-terms/preview")
@@ -160,7 +165,7 @@ public class RentController extends ApiSupport {
                                                   @RequestHeader("X-Hostel-Id") String hostelHeader,
                                                   @RequestParam(defaultValue = "false") boolean outstandingOnly) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
-        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        LocalDate today = today();
         return jdbc.query("""
                 WITH payment_totals AS (
                     SELECT resident_id, hostel_id, sum(amount) AS total_paid
@@ -172,7 +177,8 @@ public class RentController extends ApiSupport {
                            rr.calculation_details ->> 'kind' AS kind,
                            COALESCE(p.total_paid, 0) AS total_paid,
                            COALESCE(sum(rr.amount) OVER (
-                               PARTITION BY rr.resident_id ORDER BY rr.due_date, rr.period_start, rr.created_at, rr.id
+                               PARTITION BY rr.resident_id
+                               """ + RentSql.oldestFirstClause("rr") + """
                                ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
                            ), 0) AS prior_charges
                     FROM rent_records rr
@@ -251,7 +257,7 @@ public class RentController extends ApiSupport {
                         SELECT rr.due_date, rr.amount,
                                LEAST(rr.amount, GREATEST(
                                    COALESCE(pay.total_paid, 0) - COALESCE(sum(rr.amount) OVER (
-                                       ORDER BY rr.due_date, rr.period_start, rr.created_at, rr.id
+                                       """ + RentSql.oldestFirstClause("rr") + """
                                        ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0), 0)) AS paid
                         FROM rent_records rr
                         LEFT JOIN (
@@ -318,7 +324,7 @@ public class RentController extends ApiSupport {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Payment date is before the resident joined (" + joinedOn + ").");
         }
-        if (request.paymentDate().isAfter(LocalDate.now(ZoneId.of("Asia/Kolkata")))) {
+        if (request.paymentDate().isAfter(today())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Payment date is in the future.");
         }
@@ -340,13 +346,8 @@ public class RentController extends ApiSupport {
                 ? jdbc.queryForObject("SELECT id FROM rent_payments WHERE idempotency_key = ?",
                         UUID.class, idempotencyKey)
                 : inserted.getFirst();
-        BigDecimal totalRent = jdbc.queryForObject(
-                "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
-                BigDecimal.class, request.residentId(), hostelId);
-        BigDecimal totalPayments = jdbc.queryForObject(
-                "SELECT COALESCE(sum(amount), 0) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?",
-                BigDecimal.class, request.residentId(), hostelId);
-        BigDecimal balance = totalRent.subtract(totalPayments);
+        RentRecordService.Balance totals = rentRecordService.balance(hostelId, request.residentId());
+        BigDecimal balance = totals.billed().subtract(totals.paid());
         return Map.of("paymentId", paymentId, "residentId", request.residentId(),
                 "amount", request.amount(), "amountDue", balance.max(BigDecimal.ZERO),
                 "rentCredit", balance.negate().max(BigDecimal.ZERO), "paymentDate", request.paymentDate());
@@ -384,7 +385,7 @@ public class RentController extends ApiSupport {
      */
     private Map<String, Object> pageBalances(List<Map<String, Object>> all, String filter,
                                              int page, int limit) {
-        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        LocalDate today = today();
         Map<String, Object> counts = new LinkedHashMap<>();
         counts.put("all", all.size());
         counts.put("due", all.stream().filter(this::owes).count());

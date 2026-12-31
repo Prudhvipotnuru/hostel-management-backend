@@ -158,16 +158,28 @@ public class RentRecordService {
     // ---- checkout settlement -------------------------------------------------
 
     /**
-     * Checking out mid-period charges only the days the resident was actually
-     * there. A monthly cycle that runs to the 1st becomes "the 1st to the day he
-     * left"; a daily stay becomes the days he stayed, not the days he booked.
-     * Whatever he already paid stays paid, so a shorter stay leaves a credit.
-     *
-     * @return what was settled, or settled=false when there was nothing to cut
+     * What the resident has been billed and what he has paid. Every balance
+     * figure in the app is these two numbers - the difference, floored at zero
+     * on whichever side is larger.
      */
-    @Transactional
-    public Map<String, Object> settleAtCheckout(UUID hostelId, UUID residentId, LocalDate checkoutOn) {
-        return settleAtCheckout(hostelId, residentId, checkoutOn, null, null, null, null, null);
+    public record Balance(BigDecimal billed, BigDecimal paid) {
+        public BigDecimal due() {
+            return billed.subtract(paid).max(BigDecimal.ZERO);
+        }
+
+        public BigDecimal credit() {
+            return paid.subtract(billed).max(BigDecimal.ZERO);
+        }
+    }
+
+    public Balance balance(UUID hostelId, UUID residentId) {
+        BigDecimal billed = jdbc.queryForObject(
+                "SELECT COALESCE(sum(amount), 0) FROM rent_records WHERE resident_id = ? AND hostel_id = ?",
+                BigDecimal.class, residentId, hostelId);
+        BigDecimal paid = jdbc.queryForObject(
+                "SELECT COALESCE(sum(amount), 0) FROM rent_payments WHERE resident_id = ? AND hostel_id = ?",
+                BigDecimal.class, residentId, hostelId);
+        return new Balance(billed, paid);
     }
 
     /**
@@ -182,17 +194,17 @@ public class RentRecordService {
      * @param refundAmount     how much to give back, null for all of it
      * @param refundMethod     CASH, UPI or BANK_TRANSFER
      */
-    @Transactional
-    public Map<String, Object> settleAtCheckout(UUID hostelId, UUID residentId, LocalDate checkoutOn,
-                                                Boolean refundUnusedRent, BigDecimal refundAmount,
-                                                String refundMethod, UUID ownerId) {
-        return settleAtCheckout(hostelId, residentId, checkoutOn, refundUnusedRent, refundAmount,
-                refundMethod, ownerId, null);
-    }
-
     /**
      * @param chargeOverride what the owner decided to charge for the stay, or
      *                       null to charge the days stayed at the period's rate
+     */
+    /**
+     * Checking out mid-period charges only the days the resident was actually
+     * there. A monthly cycle that runs to the 1st becomes "the 1st to the day he
+     * left"; a daily stay becomes the days he stayed, not the days he booked.
+     * Whatever he already paid stays paid, so a shorter stay leaves a credit.
+     *
+     * @return what was settled, or settled=false when there was nothing to cut
      */
     @Transactional
     public Map<String, Object> settleAtCheckout(UUID hostelId, UUID residentId, LocalDate checkoutOn,

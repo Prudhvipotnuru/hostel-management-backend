@@ -1,5 +1,6 @@
 package com.system.hms.api;
 
+import com.system.hms.rent.RentSql;
 import com.system.hms.support.HostelAccess;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -40,7 +41,7 @@ public class ReportsController extends ApiSupport {
     @GetMapping("/reports/overview")
     public Map<String, Object> overview(Authentication auth, @RequestHeader("X-Hostel-Id") String hostelHeader) {
         UUID hostelId = ownedHostel(auth, hostelHeader);
-        LocalDate today = LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        LocalDate today = today();
         YearMonth thisMonth = YearMonth.from(today);
         LocalDate monthStart = thisMonth.atDay(1);
         LocalDate monthEnd = thisMonth.atEndOfMonth();
@@ -95,24 +96,47 @@ public class ReportsController extends ApiSupport {
         return out;
     }
 
-    /** Billed and collected for the last six months, oldest first. */
+    /**
+     * Billed and collected for the last six months, oldest first.
+     *
+     * <p>Two queries, not twelve: one per table grouped by month, then the six
+     * rows filled in. A month with no bill and no payment still shows a zero.
+     */
     private List<Map<String, Object>> monthlySeries(UUID hostelId, YearMonth thisMonth) {
+        LocalDate from = thisMonth.minusMonths(5).atDay(1);
+        LocalDate to = thisMonth.atEndOfMonth();
+
+        Map<String, BigDecimal> billed = totalsByMonth(jdbc.queryForList("""
+                SELECT to_char(date_trunc('month', due_date), 'YYYY-MM') AS month,
+                       COALESCE(sum(amount), 0) AS total
+                FROM rent_records
+                WHERE hostel_id = ? AND due_date BETWEEN ? AND ?
+                GROUP BY 1
+                """, hostelId, from, to));
+        Map<String, BigDecimal> collected = totalsByMonth(jdbc.queryForList("""
+                SELECT to_char(date_trunc('month', payment_date), 'YYYY-MM') AS month,
+                       COALESCE(sum(amount), 0) AS total
+                FROM rent_payments
+                WHERE hostel_id = ? AND payment_date BETWEEN ? AND ?
+                GROUP BY 1
+                """, hostelId, from, to));
+
         List<Map<String, Object>> out = new ArrayList<>();
         for (int back = 5; back >= 0; back--) {
-            YearMonth month = thisMonth.minusMonths(back);
-            LocalDate from = month.atDay(1);
-            LocalDate to = month.atEndOfMonth();
+            String month = thisMonth.minusMonths(back).toString();
             Map<String, Object> row = new LinkedHashMap<>();
-            row.put("month", month.toString());
-            row.put("billed", jdbc.queryForObject("""
-                    SELECT COALESCE(sum(amount), 0) FROM rent_records
-                    WHERE hostel_id = ? AND due_date BETWEEN ? AND ?
-                    """, BigDecimal.class, hostelId, from, to));
-            row.put("collected", jdbc.queryForObject("""
-                    SELECT COALESCE(sum(amount), 0) FROM rent_payments
-                    WHERE hostel_id = ? AND payment_date BETWEEN ? AND ?
-                    """, BigDecimal.class, hostelId, from, to));
+            row.put("month", month);
+            row.put("billed", billed.getOrDefault(month, BigDecimal.ZERO));
+            row.put("collected", collected.getOrDefault(month, BigDecimal.ZERO));
             out.add(row);
+        }
+        return out;
+    }
+
+    private Map<String, BigDecimal> totalsByMonth(List<Map<String, Object>> rows) {
+        Map<String, BigDecimal> out = new java.util.HashMap<>();
+        for (Map<String, Object> row : rows) {
+            out.put(String.valueOf(row.get("month")), new BigDecimal(String.valueOf(row.get("total"))));
         }
         return out;
     }
@@ -126,7 +150,8 @@ public class ReportsController extends ApiSupport {
                 WITH ordered AS (
                     SELECT r.resident_id, r.due_date, r.amount,
                            SUM(r.amount) OVER (PARTITION BY r.resident_id
-                                               ORDER BY r.due_date, r.period_start, r.id) AS cum
+                               """ + RentSql.oldestFirstClause("r") + """
+                           ) AS cum
                     FROM rent_records r WHERE r.hostel_id = ?
                 ),
                 paid AS (
@@ -144,7 +169,7 @@ public class ReportsController extends ApiSupport {
         for (Map<String, Object> row : rows) {
             LocalDate due = LocalDate.parse(String.valueOf(row.get("due")));
             long age = ChronoUnit.DAYS.between(due, today);
-            int bucket = age <= 0 ? 0 : age <= 7 ? 0 : age <= 30 ? 1 : age <= 60 ? 2 : 3;
+            int bucket = age <= 7 ? 0 : age <= 30 ? 1 : age <= 60 ? 2 : 3;
             buckets[bucket]++;
             amounts[bucket] = amounts[bucket].add(new BigDecimal(String.valueOf(row.get("outstanding"))));
         }
